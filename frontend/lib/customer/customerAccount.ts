@@ -90,6 +90,94 @@ export function isCustomerLoggedIn(): boolean {
   return getStoredCustomerAccount() !== null;
 }
 
+const TOKEN_EXPIRY_MARGIN_SECONDS = 60;
+
+/**
+ * Whether a customer token exists and has not run out. The margin keeps a
+ * token from running out between this check and the order that uses it.
+ */
+export function isCustomerTokenUsable(token: string | undefined, now = Date.now()): boolean {
+  if (!token) {
+    return false;
+  }
+
+  try {
+    const payloadPart = token.split(".")[1];
+    if (!payloadPart) {
+      return false;
+    }
+
+    const base64 = payloadPart.replace(/-/g, "+").replace(/_/g, "/");
+    const binary = atob(base64 + "=".repeat((4 - (base64.length % 4)) % 4));
+    const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+    const payload = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+
+    if (!isRecord(payload) || typeof payload.exp !== "number") {
+      return false;
+    }
+
+    return payload.exp * 1000 > now + TOKEN_EXPIRY_MARGIN_SECONDS * 1000;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Makes sure the stored account carries a token the order API still accepts.
+ * A token that ran out is renewed through the login endpoint, which needs only
+ * the phone the customer already signed in with.
+ *
+ * Returns the account, or null when the token could not be renewed. The stored
+ * account is left as it is, so a failed renewal does not sign the customer out.
+ */
+export async function refreshStoredCustomerToken(): Promise<CustomerAccountSession | null> {
+  const account = getStoredCustomerAccount();
+  if (!account || isCustomerTokenUsable(account.supabase_token)) {
+    return account;
+  }
+
+  try {
+    const response = await fetch("/api/customer/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phone: account.phone }),
+    });
+
+    const result = (await response.json()) as {
+      success?: boolean;
+      customer?: Partial<CustomerAccountSession>;
+    };
+
+    const customer = result.customer;
+    if (
+      !response.ok ||
+      !result.success ||
+      !customer ||
+      typeof customer.id !== "string" ||
+      typeof customer.name !== "string" ||
+      typeof customer.phone !== "string" ||
+      !isCustomerTokenUsable(customer.supabase_token)
+    ) {
+      return null;
+    }
+
+    const renewed: CustomerAccountSession = {
+      id: customer.id,
+      name: customer.name,
+      phone: customer.phone,
+      email: typeof customer.email === "string" ? customer.email : null,
+      loyalty_points: normalizePoints(customer.loyalty_points),
+      member_since: typeof customer.member_since === "string" ? customer.member_since : null,
+      supabase_token: customer.supabase_token,
+    };
+
+    saveCustomerAccount(renewed);
+    return renewed;
+  } catch {
+    return null;
+  }
+}
+
 export function formatMemberSince(value: string | null): string {
   if (!value) {
     return "-";

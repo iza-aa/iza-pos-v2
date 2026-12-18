@@ -430,6 +430,9 @@ export default function CustomerRewardsPage() {
 
       if (profile) {
         const updatedSession: CustomerAccountSession = {
+          // The stored account is spread first so the token an order needs is
+          // not dropped when the profile is refreshed.
+          ...getStoredCustomerAccount(),
           id: profile.id,
           name: profile.name,
           phone: profile.phone,

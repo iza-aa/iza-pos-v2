@@ -8,6 +8,7 @@ import {
 import {
   getStoredCustomerTableSession,
   saveCustomerTableSession,
+  saveCustomerTableToken,
   type CustomerTableSession,
 } from "@/lib/customer/customerSession";
 import { extractTableQrValue } from "@/lib/customer/tableQr.js";
@@ -96,6 +97,7 @@ export default function TableQrScannerModal({
       }
 
       saveCustomerTableSession(result.data);
+      saveCustomerTableToken(tableQrValue);
       window.location.assign("/customer");
     } catch (error) {
       setMessage(
