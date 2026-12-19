@@ -51,8 +51,10 @@ type GlobalWithCustomerAuthRateLimit = typeof globalThis & {
 
 /*
  * The one store behind the brake, kept on globalThis. Each route carries its
- * own copy of this module in the build, so a store at module level would give
- * every route a count of its own; a hot reload would reset it as well.
+ * own copy of this module in the build. The webpack build shares one instance
+ * between them, but a hot reload that evaluates the module again would start
+ * a module-level store over, and no other bundler or runtime promises to
+ * share the copies.
  */
 export function getCustomerAuthRateLimitStore(): RateLimitStore {
   const globalScope = globalThis as GlobalWithCustomerAuthRateLimit;

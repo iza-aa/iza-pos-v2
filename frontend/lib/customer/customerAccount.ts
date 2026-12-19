@@ -123,9 +123,10 @@ export function isCustomerTokenUsable(token: string | undefined, now = Date.now(
 }
 
 /**
- * The outcome of a token renewal: the account to use, which is null when the
- * token could not be renewed, and how long the customer is asked to wait when
- * the account routes turned the renewal away (0 when they did not).
+ * The outcome of a token renewal: the account to use, which is null when
+ * nobody is signed in or the token could not be renewed, and how long the
+ * customer is asked to wait when the account routes turned the renewal away
+ * (0 when they did not).
  */
 export type CustomerTokenRenewal = {
   account: CustomerAccountSession | null;
@@ -143,9 +144,10 @@ function retryAfterSeconds(header: string | null): number {
  * A token that ran out is renewed through the login endpoint, which needs only
  * the phone the customer already signed in with.
  *
- * The account routes share a brake per network address. When it turns the
- * renewal away, the sign-in itself is fine, so the result says how long to
- * wait and the customer is asked to wait, not to sign in again.
+ * The account routes share a brake per network address, inside one server
+ * process. When it turns the renewal away, the sign-in itself is fine, so the
+ * result says how long to wait and the customer is asked to wait, not to sign
+ * in again.
  *
  * The stored account is left as it is when the token was not renewed, so a
  * failed renewal does not sign the customer out.
@@ -205,32 +207,54 @@ export async function renewStoredCustomerToken(): Promise<CustomerTokenRenewal> 
   }
 }
 
+/** The wait as the customer reads it. A minute is the brake's window. */
+function waitWords(seconds: number): string {
+  if (seconds < 60) {
+    return seconds === 1 ? "a second" : `${seconds} seconds`;
+  }
+
+  const minutes = Math.ceil(seconds / 60);
+  return minutes === 1 ? "a minute" : `${minutes} minutes`;
+}
+
 /** When a renewal has to happen before the order, and when the order is paid for and goes out anyway. */
 export type RenewalStage = "before the order" | "after the payment";
 
-const RENEWAL_PROBLEM_MESSAGES: Record<RenewalStage, { turnedAway: string; failed: string }> = {
+type RenewalProblemMessages = Record<
+  RenewalStage,
+  {
+    /** `secondsToWait` is how long the account routes said to wait. */
+    turnedAway: (secondsToWait: number) => string;
+    failed: () => string;
+  }
+>;
+
+const RENEWAL_PROBLEM_MESSAGES: RenewalProblemMessages = {
   "before the order": {
-    turnedAway:
-      "Too many requests from this network, so your sign-in could not be renewed right now. Please try again in a minute.",
-    failed: "Your sign-in could not be renewed. Please sign in again before ordering.",
+    turnedAway: (secondsToWait) =>
+      `Too many requests from this network, so your sign-in could not be renewed right now. Please try again in ${waitWords(secondsToWait)}.`,
+    failed: () => "Your sign-in could not be renewed. Please sign in again before ordering.",
   },
   "after the payment": {
-    turnedAway:
+    // The order goes out now, so there is no wait to name.
+    turnedAway: () =>
       "Too many requests from this network, so this order is placed as a guest order. Your sign-in is kept for your next order.",
-    failed: "Your sign-in ran out, so this order is placed as a guest order. Sign in again after ordering.",
+    failed: () => "Your sign-in ran out, so this order is placed as a guest order. Sign in again after ordering.",
   },
 };
 
 /**
  * What to tell the customer about a renewal that did not happen. A renewal the
- * account brake turned away asks for a wait; only one that failed asks for a
- * new sign-in.
+ * account brake turned away asks for a wait, as long as the brake said; only
+ * one that failed asks for a new sign-in.
  */
 export function renewalProblemMessage(renewal: CustomerTokenRenewal, stage: RenewalStage): string {
   if (renewal.account) return "";
 
   const messages = RENEWAL_PROBLEM_MESSAGES[stage];
-  return renewal.turnedAwayForSeconds ? messages.turnedAway : messages.failed;
+  return renewal.turnedAwayForSeconds
+    ? messages.turnedAway(renewal.turnedAwayForSeconds)
+    : messages.failed();
 }
 
 export function formatMemberSince(value: string | null): string {

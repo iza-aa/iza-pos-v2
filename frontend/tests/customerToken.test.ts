@@ -215,6 +215,21 @@ test("assumes a whole minute to wait when the turned-away renewal names none", a
   assert.equal(renewal.turnedAwayForSeconds, 60);
 });
 
+test("reads the wait from a turned-away renewal whose body is not JSON", async () => {
+  useLocalStorage();
+  saveCustomerAccount(ACCOUNT);
+
+  // A 429 from a proxy or a firewall often carries an HTML page, or nothing.
+  stubFetch(
+    new Response("<html><body>Too many requests</body></html>", {
+      status: 429,
+      headers: { "Content-Type": "text/html", "Retry-After": "12" },
+    }),
+  );
+
+  assert.deepEqual(await renewStoredCustomerToken(), { account: null, turnedAwayForSeconds: 12 });
+});
+
 test("names no wait when the renewal fails for another reason", async () => {
   useLocalStorage();
   saveCustomerAccount(ACCOUNT);
@@ -224,11 +239,21 @@ test("names no wait when the renewal fails for another reason", async () => {
   assert.deepEqual(await renewStoredCustomerToken(), { account: null, turnedAwayForSeconds: 0 });
 });
 
-test("a renewal the brake turned away before the order asks the customer to wait, not to sign in again", () => {
+test("a renewal the brake turned away before the order asks the customer to wait as long as the brake said, not to sign in again", () => {
   const message = renewalProblemMessage({ account: null, turnedAwayForSeconds: 37 }, "before the order");
 
-  assert.match(message, /try again in a minute/i);
+  assert.match(message, /try again in 37 seconds/i);
   assert.doesNotMatch(message, /sign in again/i);
+});
+
+test("the wait is put into words at its edges", () => {
+  const message = (seconds: number) =>
+    renewalProblemMessage({ account: null, turnedAwayForSeconds: seconds }, "before the order");
+
+  assert.match(message(1), /in a second\.$/);
+  assert.match(message(59), /in 59 seconds\.$/);
+  assert.match(message(60), /in a minute\.$/);
+  assert.match(message(61), /in 2 minutes\.$/);
 });
 
 test("a renewal that failed before the order sends the customer to the sign-in page", () => {

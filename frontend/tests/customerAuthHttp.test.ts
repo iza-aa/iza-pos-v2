@@ -148,13 +148,16 @@ test("keeps one store behind the brake", () => {
   const store = getCustomerAuthRateLimitStore();
 
   assert.equal(getCustomerAuthRateLimitStore(), store);
-  // Each route carries its own copy of the module in the build, so a store at
-  // module level would give every route a count of its own.
+  // The store is on globalThis rather than at module level because a hot
+  // reload evaluates the module again, and no other bundler or runtime
+  // promises to share the copies the routes carry.
   assert.equal((globalThis as { customerAuthRateLimitStore?: unknown }).customerAuthRateLimitStore, store);
 });
 
 test("the route adapter lets an admitted request through", () => {
-  assert.equal(customerAuthBrake(post()), null);
+  // From an address of its own, so this does not depend on running before
+  // the test below fills the store for the other one.
+  assert.equal(customerAuthBrake(post(ROUTES[0], { "x-real-ip": "198.51.100.9" })), null);
 });
 
 test("the route adapter answers a turned-away request with the message and the wait", async () => {
