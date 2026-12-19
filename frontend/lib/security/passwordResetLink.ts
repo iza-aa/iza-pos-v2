@@ -3,9 +3,10 @@
  * one in a password-reset email.
  *
  * The address comes from configuration: NEXT_PUBLIC_APP_URL, or else
- * NEXT_PUBLIC_SITE_URL, the first of the two that is set with a protocol. Both
- * are read into the build, so a deployment takes the address from the build
- * that made it.
+ * NEXT_PUBLIC_SITE_URL, the first of the two that is set with a protocol. A
+ * setting that is set while the build runs is written into the build; one that
+ * is missing then is read from the environment while the app runs. So a
+ * deployment sets it before it builds.
  *
  * Without them it is the origin Next.js gives the request. Under `next start`
  * that is the server's own address, good enough for local development and

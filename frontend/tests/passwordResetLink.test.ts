@@ -29,13 +29,20 @@ async function withSettings(
   }
 }
 
-test("builds the address from configuration and drops its trailing slash", async () => {
-  await withSettings({ NEXT_PUBLIC_APP_URL: "https://pos.example.com/" }, () => {
-    assert.equal(
-      passwordResetBaseUrl("https://served-on.example"),
-      "https://pos.example.com",
-    );
-  });
+test("prefers the first setting over the second and drops its trailing slash", async () => {
+  // The second setting is another address, so an order that is swapped shows.
+  await withSettings(
+    {
+      NEXT_PUBLIC_APP_URL: "https://pos.example.com/",
+      NEXT_PUBLIC_SITE_URL: "https://site.example",
+    },
+    () => {
+      assert.equal(
+        passwordResetBaseUrl("https://served-on.example"),
+        "https://pos.example.com",
+      );
+    },
+  );
 });
 
 test("reads the second setting when the first is unset", async () => {
@@ -91,12 +98,15 @@ type ModuleHooks = {
   resolve(
     specifier: string,
     context: object,
-    nextResolve: (specifier: string) => { url: string },
+    nextResolve: (specifier: string, context: object) => { url: string },
   ): { url: string; shortCircuit?: boolean };
   load(
     url: string,
     context: object,
-    nextLoad: (url: string) => { format: string; source: string },
+    nextLoad: (
+      url: string,
+      context: object,
+    ) => { format: string; source: string },
   ): { format: string; source: string; shortCircuit?: boolean };
 };
 
@@ -114,7 +124,7 @@ const { registerHooks } = nodeModule as unknown as {
 };
 
 registerHooks({
-  resolve(specifier, _context, nextResolve) {
+  resolve(specifier, context, nextResolve) {
     if (specifier === "@supabase/supabase-js") {
       return { url: `${STUB}supabase`, shortCircuit: true };
     }
@@ -130,9 +140,9 @@ registerHooks({
       assert.ok(file, `${specifier} is not a file under the alias`);
       return { url: pathToFileURL(file).href, shortCircuit: true };
     }
-    return nextResolve(specifier);
+    return nextResolve(specifier, context);
   },
-  load(url, _context, nextLoad) {
+  load(url, context, nextLoad) {
     if (url === `${STUB}supabase`) {
       return {
         format: "module",
@@ -166,7 +176,7 @@ registerHooks({
         `,
       };
     }
-    return nextLoad(url);
+    return nextLoad(url, context);
   },
 });
 
