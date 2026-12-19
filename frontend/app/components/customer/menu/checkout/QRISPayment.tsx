@@ -138,7 +138,7 @@ export default function QRISPayment({ orderNumber, totalAmount, onPaymentConfirm
               </li>
               <li className="flex gap-2">
                 <span className="font-semibold text-gray-900">5.</span>
-                <span>Click "I've Paid" button below</span>
+                <span>Click &quot;I&apos;ve Paid&quot; button below</span>
               </li>
             </ol>
           </div>
@@ -167,7 +167,7 @@ export default function QRISPayment({ orderNumber, totalAmount, onPaymentConfirm
             ) : (
               <>
                 <CheckCircleIcon className="w-6 h-6" />
-                <span>I've Paid</span>
+                <span>I&apos;ve Paid</span>
               </>
             )}
           </button>

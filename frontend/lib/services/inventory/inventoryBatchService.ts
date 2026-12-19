@@ -643,7 +643,7 @@ async function getExistingUsageLines(orderId: string) {
 
   if (detailError) throw detailError;
 
-  const lines = ((details || []) as ExistingUsageDetailRow[]).map((detail) => ({
+  const lines: UsageLine[] = ((details || []) as ExistingUsageDetailRow[]).map((detail) => ({
     detailId: detail.id,
     transactionId: detail.usage_transaction_id,
     inventoryItemId: detail.inventory_item_id,
@@ -1006,18 +1006,18 @@ export async function recordOrderInventoryUsageWithBatches(input: RecordOrderInv
         usageLines: existing.lines.length,
         batchEnabled: true,
         batchMovements: 0,
-        usageSummary: buildUsageSummary(existing.lines as any),
+        usageSummary: buildUsageSummary(existing.lines),
       };
     }
 
-    const batchResult = await consumeBatches(existing.lines as any, notes, input.performedByName);
+    const batchResult = await consumeBatches(existing.lines, notes, input.performedByName);
     return {
       source: "existing",
       usageLines: existing.lines.length,
       batchEnabled: batchResult.enabled,
       batchMovements: batchResult.movements,
       batchShortage: batchResult.shortage,
-      usageSummary: buildUsageSummary(existing.lines as any),
+      usageSummary: buildUsageSummary(existing.lines),
     };
   }
 

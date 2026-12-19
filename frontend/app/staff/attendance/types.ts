@@ -54,6 +54,7 @@ export type StoreSettings = {
 
 export type ShiftClosingData = {
   businessDate: string;
+  envelopeNumber?: string | null;
   staff: {
     id: string;
     name: string;
@@ -94,8 +95,16 @@ export type ShiftClosingData = {
     actualClosingFloat?: number | null;
     expectedDrawerCash?: number | null;
     cashToDeposit?: number | null;
-    snapshot_json?: any | null;
+    snapshot_json?: { envelopeNumber?: string | null; [key: string]: unknown } | null;
   } | null;
+};
+
+export type CashMovementRecord = {
+  id: string;
+  type: "cash_in" | "cash_out" | "cash_drop";
+  amount: number;
+  reason: string;
+  created_at: string | null;
 };
 
 export type AssignmentRecord = {

@@ -39,12 +39,13 @@ const nextConfig: NextConfig = {
     ],
   },
 
+  // Both checks stay on: a build must fail on a type error or a lint error.
   eslint: {
-    ignoreDuringBuilds: true,
+    ignoreDuringBuilds: false,
   },
 
   typescript: {
-    ignoreBuildErrors: true,
+    ignoreBuildErrors: false,
   },
 
   compiler: {

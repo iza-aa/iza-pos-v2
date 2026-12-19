@@ -114,9 +114,9 @@ export function usePushSubscription(role: string = "staff") {
 
       setIsSubscribed(true);
       showSuccess("Notifications enabled successfully!");
-    } catch (error: any) {
+    } catch (error) {
       console.error("Failed to subscribe:", error);
-      showError("Failed to enable notifications: " + (error.message || "Unknown error"));
+      showError("Failed to enable notifications: " + (error instanceof Error ? error.message : "Unknown error"));
     } finally {
       setIsLoading(false);
     }

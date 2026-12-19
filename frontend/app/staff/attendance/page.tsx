@@ -628,7 +628,7 @@ export default function AttendancePage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-50 font-semibold text-gray-700">
-                    {movementsList.map((m: any) => {
+                    {movementsList.map((m) => {
                       const isPositive = m.type === "cash_in";
                       const isDrop = m.type === "cash_drop";
                       return (

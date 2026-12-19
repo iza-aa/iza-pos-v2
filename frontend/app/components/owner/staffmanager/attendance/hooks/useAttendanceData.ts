@@ -330,9 +330,6 @@ export const useAttendanceData = ({
     setLocationLoading(true);
 
     try {
-      let lat: string;
-      let lon: string;
-
       const position = await new Promise<GeolocationPosition>(
         (resolve, reject) => {
           navigator.geolocation.getCurrentPosition(resolve, reject, {
@@ -342,8 +339,8 @@ export const useAttendanceData = ({
           });
         },
       );
-      lat = position.coords.latitude.toString();
-      lon = position.coords.longitude.toString();
+      const lat = position.coords.latitude.toString();
+      const lon = position.coords.longitude.toString();
 
       setStoreFormData((prev) => ({
         ...prev,
@@ -352,8 +349,8 @@ export const useAttendanceData = ({
       }));
 
       showSuccess("Location updated successfully");
-    } catch (err: any) {
-      const errorMessage = err?.message || (typeof err === 'string' ? err : "Failed to get current location");
+    } catch (err: unknown) {
+      const errorMessage = (err as { message?: string } | null)?.message || (typeof err === 'string' ? err : "Failed to get current location");
       console.error("Error getting location:", errorMessage, err);
       showError(errorMessage);
     } finally {
