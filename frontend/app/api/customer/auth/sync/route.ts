@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { customerAuthBrake } from "@/lib/customer/customerAuthGate";
 import { createClient } from "@/lib/supabase/server";
 
 interface CustomerRow {
@@ -159,6 +160,9 @@ async function ensurePhoneAvailable(
 
 export async function POST(request: NextRequest) {
   try {
+    const turnedAway = customerAuthBrake(request);
+    if (turnedAway) return turnedAway;
+
     const token = getBearerToken(request);
 
     if (!token) {

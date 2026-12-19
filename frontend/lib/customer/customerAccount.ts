@@ -123,17 +123,37 @@ export function isCustomerTokenUsable(token: string | undefined, now = Date.now(
 }
 
 /**
+ * The outcome of a token renewal: the account to use, which is null when the
+ * token could not be renewed, and how long the customer is asked to wait when
+ * the account routes turned the renewal away (0 when they did not).
+ */
+export type CustomerTokenRenewal = {
+  account: CustomerAccountSession | null;
+  turnedAwayForSeconds: number;
+};
+
+/** Seconds from a Retry-After header; the account brake's window when it names none. */
+function retryAfterSeconds(header: string | null): number {
+  const seconds = Number(header);
+  return Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : 60;
+}
+
+/**
  * Makes sure the stored account carries a token the order API still accepts.
  * A token that ran out is renewed through the login endpoint, which needs only
  * the phone the customer already signed in with.
  *
- * Returns the account, or null when the token could not be renewed. The stored
- * account is left as it is, so a failed renewal does not sign the customer out.
+ * The account routes share a brake per network address. When it turns the
+ * renewal away, the sign-in itself is fine, so the result says how long to
+ * wait and the customer is asked to wait, not to sign in again.
+ *
+ * The stored account is left as it is when the token was not renewed, so a
+ * failed renewal does not sign the customer out.
  */
-export async function refreshStoredCustomerToken(): Promise<CustomerAccountSession | null> {
+export async function renewStoredCustomerToken(): Promise<CustomerTokenRenewal> {
   const account = getStoredCustomerAccount();
   if (!account || isCustomerTokenUsable(account.supabase_token)) {
-    return account;
+    return { account, turnedAwayForSeconds: 0 };
   }
 
   try {
@@ -142,6 +162,13 @@ export async function refreshStoredCustomerToken(): Promise<CustomerAccountSessi
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ phone: account.phone }),
     });
+
+    if (response.status === 429) {
+      return {
+        account: null,
+        turnedAwayForSeconds: retryAfterSeconds(response.headers.get("Retry-After")),
+      };
+    }
 
     const result = (await response.json()) as {
       success?: boolean;
@@ -158,7 +185,7 @@ export async function refreshStoredCustomerToken(): Promise<CustomerAccountSessi
       typeof customer.phone !== "string" ||
       !isCustomerTokenUsable(customer.supabase_token)
     ) {
-      return null;
+      return { account: null, turnedAwayForSeconds: 0 };
     }
 
     const renewed: CustomerAccountSession = {
@@ -172,10 +199,38 @@ export async function refreshStoredCustomerToken(): Promise<CustomerAccountSessi
     };
 
     saveCustomerAccount(renewed);
-    return renewed;
+    return { account: renewed, turnedAwayForSeconds: 0 };
   } catch {
-    return null;
+    return { account: null, turnedAwayForSeconds: 0 };
   }
+}
+
+/** When a renewal has to happen before the order, and when the order is paid for and goes out anyway. */
+export type RenewalStage = "before the order" | "after the payment";
+
+const RENEWAL_PROBLEM_MESSAGES: Record<RenewalStage, { turnedAway: string; failed: string }> = {
+  "before the order": {
+    turnedAway:
+      "Too many requests from this network, so your sign-in could not be renewed right now. Please try again in a minute.",
+    failed: "Your sign-in could not be renewed. Please sign in again before ordering.",
+  },
+  "after the payment": {
+    turnedAway:
+      "Too many requests from this network, so this order is placed as a guest order. Your sign-in is kept for your next order.",
+    failed: "Your sign-in ran out, so this order is placed as a guest order. Sign in again after ordering.",
+  },
+};
+
+/**
+ * What to tell the customer about a renewal that did not happen. A renewal the
+ * account brake turned away asks for a wait; only one that failed asks for a
+ * new sign-in.
+ */
+export function renewalProblemMessage(renewal: CustomerTokenRenewal, stage: RenewalStage): string {
+  if (renewal.account) return "";
+
+  const messages = RENEWAL_PROBLEM_MESSAGES[stage];
+  return renewal.turnedAwayForSeconds ? messages.turnedAway : messages.failed;
 }
 
 export function formatMemberSince(value: string | null): string {

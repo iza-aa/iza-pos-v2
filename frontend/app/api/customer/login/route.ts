@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { createSupabaseJwt } from "@/lib/auth/supabaseJwt";
+import { customerAuthBrake } from "@/lib/customer/customerAuthGate";
 
 interface LoginBody {
   phone?: unknown;
@@ -49,6 +50,9 @@ function toCustomerSession(customer: CustomerRow) {
 
 export async function POST(request: Request) {
   try {
+    const turnedAway = customerAuthBrake(request);
+    if (turnedAway) return turnedAway;
+
     const body = (await request.json()) as LoginBody;
     const phone = normalizePhone(body.phone);
 

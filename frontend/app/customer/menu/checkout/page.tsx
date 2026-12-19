@@ -17,7 +17,8 @@ import {
 } from "@/lib/customer/customerSession";
 import {
   getStoredCustomerAccount,
-  refreshStoredCustomerToken,
+  renewalProblemMessage,
+  renewStoredCustomerToken,
 } from "@/lib/customer/customerAccount";
 import {
   customerTextProblem,
@@ -412,9 +413,12 @@ export default function CustomerCheckoutPage() {
     }
 
     // A signed-in customer whose token ran out would be saved as a guest.
-    if (getStoredCustomerAccount() && !(await refreshStoredCustomerToken())) {
-      showError("Your sign-in could not be renewed. Please sign in again before ordering.");
-      return;
+    if (getStoredCustomerAccount()) {
+      const renewal = await renewStoredCustomerToken();
+      if (!renewal.account) {
+        showError(renewalProblemMessage(renewal, "before the order"));
+        return;
+      }
     }
 
     // No order is created here. It's only inserted once the customer
@@ -452,10 +456,11 @@ export default function CustomerCheckoutPage() {
        * by now, so when it cannot be renewed the order still goes out, as a
        * guest's.
        */
-      if (getStoredCustomerAccount() && !(await refreshStoredCustomerToken())) {
-        showWarning(
-          "Your sign-in ran out, so this order is placed as a guest order. Sign in again after ordering.",
-        );
+      if (getStoredCustomerAccount()) {
+        const renewal = await renewStoredCustomerToken();
+        if (!renewal.account) {
+          showWarning(renewalProblemMessage(renewal, "after the payment"));
+        }
       }
 
       // Read as the server reads it: a name that shows nothing is no name, and

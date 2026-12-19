@@ -4,7 +4,8 @@ import test from "node:test";
 import {
   getStoredCustomerAccount,
   isCustomerTokenUsable,
-  refreshStoredCustomerToken,
+  renewalProblemMessage,
+  renewStoredCustomerToken,
   saveCustomerAccount,
   type CustomerAccountSession,
 } from "../lib/customer/customerAccount.ts";
@@ -81,6 +82,9 @@ function stubFetch(...responses: Array<Response | Error>): { calls: unknown[] } 
   return { calls };
 }
 
+/** The account a renewal ended with, which is all most callers need from it. */
+const renewedAccount = async () => (await renewStoredCustomerToken()).account;
+
 function loginResponse(customer: Record<string, unknown>, status = 200): Response {
   return new Response(JSON.stringify({ success: true, customer }), {
     status,
@@ -115,7 +119,7 @@ test("renews an expired token through the login endpoint and stores what it retu
     loginResponse({ ...ACCOUNT, supabase_token: validToken, loyalty_points: 150 }),
   );
 
-  const account = await refreshStoredCustomerToken();
+  const account = await renewedAccount();
 
   assert.equal(account?.supabase_token, validToken);
   assert.equal(account?.loyalty_points, 150);
@@ -134,7 +138,7 @@ test("leaves an account with a usable token alone", async () => {
 
   const { calls } = stubFetch();
 
-  const account = await refreshStoredCustomerToken();
+  const account = await renewedAccount();
 
   assert.deepEqual(account, { ...ACCOUNT, supabase_token: validToken });
   assert.equal(calls.length, 0);
@@ -145,7 +149,7 @@ test("asks for no account when nobody is signed in", async () => {
 
   const { calls } = stubFetch();
 
-  assert.equal(await refreshStoredCustomerToken(), null);
+  assert.equal(await renewedAccount(), null);
   assert.equal(calls.length, 0);
 });
 
@@ -155,7 +159,7 @@ test("returns null and keeps the stored account when the renewal is refused", as
 
   stubFetch(new Response(JSON.stringify({ success: false, error: "no" }), { status: 401 }));
 
-  assert.equal(await refreshStoredCustomerToken(), null);
+  assert.equal(await renewedAccount(), null);
   assert.equal(getStoredCustomerAccount()?.id, ACCOUNT.id);
 });
 
@@ -165,7 +169,7 @@ test("returns null when the login answers without a usable token", async () => {
 
   stubFetch(loginResponse({ ...ACCOUNT, supabase_token: expiredToken }));
 
-  assert.equal(await refreshStoredCustomerToken(), null);
+  assert.equal(await renewedAccount(), null);
   assert.equal(getStoredCustomerAccount()?.supabase_token, expiredToken);
 });
 
@@ -175,6 +179,76 @@ test("returns null when the renewal cannot reach the server", async () => {
 
   stubFetch(new Error("offline"));
 
-  assert.equal(await refreshStoredCustomerToken(), null);
+  assert.equal(await renewedAccount(), null);
   assert.equal(getStoredCustomerAccount()?.id, ACCOUNT.id);
+});
+
+test("says how long to wait when the account brake turns the renewal away", async () => {
+  useLocalStorage();
+  saveCustomerAccount(ACCOUNT);
+
+  const { calls } = stubFetch(
+    new Response(JSON.stringify({ success: false, error: "too many" }), {
+      status: 429,
+      headers: { "Content-Type": "application/json", "Retry-After": "37" },
+    }),
+  );
+
+  const renewal = await renewStoredCustomerToken();
+
+  assert.equal(renewal.account, null);
+  assert.equal(renewal.turnedAwayForSeconds, 37);
+  // The sign-in itself is fine: the stored account is kept, and nothing is asked twice.
+  assert.equal(getStoredCustomerAccount()?.id, ACCOUNT.id);
+  assert.equal(calls.length, 1);
+});
+
+test("assumes a whole minute to wait when the turned-away renewal names none", async () => {
+  useLocalStorage();
+  saveCustomerAccount(ACCOUNT);
+
+  stubFetch(new Response(JSON.stringify({ success: false, error: "too many" }), { status: 429 }));
+
+  const renewal = await renewStoredCustomerToken();
+
+  assert.equal(renewal.account, null);
+  assert.equal(renewal.turnedAwayForSeconds, 60);
+});
+
+test("names no wait when the renewal fails for another reason", async () => {
+  useLocalStorage();
+  saveCustomerAccount(ACCOUNT);
+
+  stubFetch(new Response(JSON.stringify({ success: false, error: "no" }), { status: 401 }));
+
+  assert.deepEqual(await renewStoredCustomerToken(), { account: null, turnedAwayForSeconds: 0 });
+});
+
+test("a renewal the brake turned away before the order asks the customer to wait, not to sign in again", () => {
+  const message = renewalProblemMessage({ account: null, turnedAwayForSeconds: 37 }, "before the order");
+
+  assert.match(message, /try again in a minute/i);
+  assert.doesNotMatch(message, /sign in again/i);
+});
+
+test("a renewal that failed before the order sends the customer to the sign-in page", () => {
+  const message = renewalProblemMessage({ account: null, turnedAwayForSeconds: 0 }, "before the order");
+
+  assert.match(message, /sign in again/i);
+});
+
+test("after the payment the order still goes out, and the customer is told what became of the sign-in", () => {
+  const turnedAway = renewalProblemMessage({ account: null, turnedAwayForSeconds: 37 }, "after the payment");
+  const failed = renewalProblemMessage({ account: null, turnedAwayForSeconds: 0 }, "after the payment");
+
+  assert.match(turnedAway, /guest order/i);
+  assert.match(turnedAway, /sign-in is kept/i);
+  assert.doesNotMatch(turnedAway, /sign in again/i);
+  assert.match(failed, /guest order/i);
+  assert.match(failed, /sign in again/i);
+});
+
+test("a renewal that happened leaves nothing to tell the customer", () => {
+  assert.equal(renewalProblemMessage({ account: ACCOUNT, turnedAwayForSeconds: 0 }, "before the order"), "");
+  assert.equal(renewalProblemMessage({ account: ACCOUNT, turnedAwayForSeconds: 0 }, "after the payment"), "");
 });
