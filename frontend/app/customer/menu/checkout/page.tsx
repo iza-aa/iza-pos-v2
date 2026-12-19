@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/config/supabaseClient";
 import { ArrowLeftIcon } from "@heroicons/react/24/outline";
@@ -12,16 +12,23 @@ import OrderSummary from "@/app/components/customer/menu/checkout/OrderSummary";
 import LoadingScreen from "@/app/components/customer/LoadingScreen";
 import {
   type CustomerTableSession,
+  clearCustomerTableSession,
+  getStoredCustomerTableToken,
   validateStoredCustomerTableSession,
 } from "@/lib/customer/customerSession";
-import { getStoredCustomerAccount } from "@/lib/customer/customerAccount";
+import {
+  getStoredCustomerAccount,
+  refreshStoredCustomerToken,
+} from "@/lib/customer/customerAccount";
+import { changeCartQuantity } from "@/lib/customer/cartQuantity";
+import { QR_ORDER_LIMITS } from "@/lib/orders/qrOrderRequest";
 import {
   calculateOrderFinancialTotals,
   defaultFinancialSettings,
 } from "@/lib/services/bookkeeping/financialSettings";
 import { recordOrderInventoryUsageWithBatches } from "@/lib/services/inventory/inventoryBatchService";
 import type { BookkeepingFinancialSettings } from "@/lib/services/bookkeeping/bookkeepingTypes";
-import { showError } from "@/lib/services/errorHandling";
+import { showError, showWarning } from "@/lib/services/errorHandling";
 import {
   getKitchenStatusForPreparationStation,
   getProductPreparationStation,
@@ -64,7 +71,6 @@ interface QrOrderPayload {
   order_source: "qr";
   order_type: "Dine in" | "Take Away";
   fulfillment_method: "table_service" | "counter_pickup";
-  pickup_code: string | null;
   status: "new";
   subtotal: number;
   tax: number;
@@ -96,14 +102,21 @@ interface ProductLookupRow {
   categories?: ProductCategory | ProductCategory[] | null;
 }
 
-interface SessionStatsRow {
-  order_ids: string[] | null;
-  total_orders: number | null;
-  total_revenue: number | string | null;
-}
-
 type OrderMode = "dine_in" | "takeaway";
 type KitchenStatus = "pending" | "not_required";
+
+/** A refusal from the order API, with the status and code it answered with. */
+class QrOrderRequestError extends Error {
+  status: number;
+  code: string | undefined;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = "QrOrderRequestError";
+    this.status = status;
+    this.code = code;
+  }
+}
 
 function normalizeVariantForInventoryUsage(variant: unknown) {
   if (!variant || typeof variant !== "object") {
@@ -192,13 +205,6 @@ function getKitchenStatusForCartItem(
   return getKitchenStatusForPreparationStation(preparationStation);
 }
 
-function generatePickupCode(): string {
-  const timestampPart = Date.now().toString().slice(-6);
-  const randomPart = Math.floor(Math.random() * 900 + 100).toString();
-
-  return `TA-${timestampPart}${randomPart}`;
-}
-
 export default function CustomerCheckoutPage() {
   const router = useRouter();
 
@@ -210,7 +216,9 @@ export default function CustomerCheckoutPage() {
   const [initializing, setInitializing] = useState(true);
   const [showQRISPayment, setShowQRISPayment] = useState(false);
   const [pendingOrderNumber, setPendingOrderNumber] = useState("");
-  const [pendingPickupCode, setPendingPickupCode] = useState<string | null>(null);
+  // Read at once, before the page has rendered isSubmitting: a second press
+  // of the payment confirmation must not send the order a second time.
+  const submittingOrder = useRef(false);
   const [financialSettings, setFinancialSettings] =
     useState<BookkeepingFinancialSettings>(defaultFinancialSettings);
 
@@ -282,18 +290,17 @@ export default function CustomerCheckoutPage() {
   }, []);
 
   const updateQuantity = (itemId: string, change: number) => {
-    const updatedCart = cart
-      .map((item) => {
-        if (item.id !== itemId) {
-          return item;
-        }
+    // A bundle line moves by whole sets, so the bundle price keeps applying.
+    const updatedCart = changeCartQuantity(
+      cart,
+      itemId,
+      change > 0 ? 1 : -1,
+      QR_ORDER_LIMITS.maxLineQuantity,
+    );
 
-        return {
-          ...item,
-          quantity: item.quantity + change,
-        };
-      })
-      .filter((item) => item.quantity > 0);
+    if (updatedCart === cart) {
+      return;
+    }
 
     setCart(updatedCart);
 
@@ -343,46 +350,9 @@ export default function CustomerCheckoutPage() {
     return (data ?? []) as ProductLookupRow[];
   };
 
-  const updateTableSessionStats = async (orderId: string, total: number) => {
-    if (!tableSession) {
-      return;
-    }
-
-    const { data, error } = await supabase
-      .from("table_sessions")
-      .select("order_ids, total_orders, total_revenue")
-      .eq("id", tableSession.session_id)
-      .maybeSingle();
-
-    if (error || !data) {
-      console.warn("Failed to read table session stats:", error);
-      return;
-    }
-
-    const currentStats = data as SessionStatsRow;
-    const orderIds = currentStats.order_ids ?? [];
-    const nextOrderIds = orderIds.includes(orderId) ? orderIds : [...orderIds, orderId];
-    const totalOrders = currentStats.total_orders ?? 0;
-    const totalRevenue = Number(currentStats.total_revenue ?? 0);
-
-    const { error: updateError } = await supabase
-      .from("table_sessions")
-      .update({
-        order_ids: nextOrderIds,
-        total_orders: totalOrders + 1,
-        total_revenue: totalRevenue + total,
-      })
-      .eq("id", tableSession.session_id);
-
-    if (updateError) {
-      console.warn("Failed to update table session stats:", updateError);
-    }
-  };
-
   const createOrderPayload = (
     orderNumber: string,
     cleanCustomerName: string,
-    pickupCode: string | null,
     totals: {
       subtotal: number;
       serviceCharge: number;
@@ -413,7 +383,6 @@ export default function CustomerCheckoutPage() {
       order_source: "qr",
       order_type: isDineIn ? "Dine in" : "Take Away",
       fulfillment_method: fulfillmentMethod,
-      pickup_code: pickupCode,
       status: "new",
       subtotal: totals.subtotal,
       tax: totals.tax,
@@ -436,22 +405,38 @@ export default function CustomerCheckoutPage() {
     const response = await fetch("/api/customer/qr-order", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ order, items }),
+      /*
+       * The server prices the order from the catalog and ignores the totals
+       * and ids in `order`. What it needs from the browser is proof: the QR
+       * token of the table for a dine-in order, and the signed customer token
+       * when the customer is logged in.
+       */
+      body: JSON.stringify({
+        order,
+        items,
+        table_token: isDineIn ? getStoredCustomerTableToken() : null,
+        customer_token: getStoredCustomerAccount()?.supabase_token ?? null,
+      }),
     });
     const result = (await response.json().catch(() => ({}))) as {
       success?: boolean;
       error?: string;
+      code?: string;
       order?: CreatedOrder;
     };
 
     if (!response.ok || !result.success || !result.order) {
-      throw new Error(result.error || "Failed to create QR order.");
+      throw new QrOrderRequestError(
+        result.error || "Failed to create QR order.",
+        response.status,
+        result.code,
+      );
     }
 
     return result.order;
   };
 
-  const placeOrder = () => {
+  const placeOrder = async () => {
     if (cart.length === 0) {
       showError("Your cart is empty");
       return;
@@ -462,23 +447,64 @@ export default function CustomerCheckoutPage() {
       return;
     }
 
+    // Everything the order API refuses is caught here, before the customer pays.
+    if (cart.length > QR_ORDER_LIMITS.maxItems) {
+      showError(
+        `Your cart has too many lines (at most ${QR_ORDER_LIMITS.maxItems}). Please remove some items.`,
+      );
+      return;
+    }
+
+    if (customerName.trim().length > 120 || notes.trim().length > 1000) {
+      showError("Your name or notes are too long. Please shorten them.");
+      return;
+    }
+
+    if (isDineIn && !getStoredCustomerTableToken()) {
+      // A table session started before the QR token was stored cannot be
+      // matched to its table, so the customer has to scan again.
+      clearCustomerTableSession();
+      showError("Please scan the table QR code again to order.");
+      router.push("/customer");
+      return;
+    }
+
+    // A signed-in customer whose token ran out would be saved as a guest.
+    if (getStoredCustomerAccount() && !(await refreshStoredCustomerToken())) {
+      showError("Your sign-in could not be renewed. Please sign in again before ordering.");
+      return;
+    }
+
     // No order is created here. It's only inserted once the customer
     // actually confirms payment in handlePaymentConfirmed below — otherwise
     // an abandoned/incomplete QRIS payment would still show up as a live
-    // order to staff and kitchen.
+    // order to staff and kitchen. The pickup code of a takeaway order is
+    // made by the server when it saves the order.
     const orderNumberPrefix = isDineIn ? "QR" : "TA";
     const orderNumber = `${orderNumberPrefix}-${Date.now()}`;
-    const pickupCode = isTakeaway ? generatePickupCode() : null;
 
     setPendingOrderNumber(orderNumber);
-    setPendingPickupCode(pickupCode);
     setShowQRISPayment(true);
   };
 
   const handlePaymentConfirmed = async () => {
+    if (submittingOrder.current) return;
+    submittingOrder.current = true;
     setIsSubmitting(true);
 
     try {
+      /*
+       * The customer can sit on the QRIS screen for minutes, so a sign-in
+       * renewed before the payment can run out again. The order is paid for
+       * by now, so when it cannot be renewed the order still goes out, as a
+       * guest's.
+       */
+      if (getStoredCustomerAccount() && !(await refreshStoredCustomerToken())) {
+        showWarning(
+          "Your sign-in ran out, so this order is placed as a guest order. Sign in again after ordering.",
+        );
+      }
+
       const cleanCustomerName =
         customerName.trim() || createFallbackCustomerName(orderMode, tableSession);
 
@@ -500,17 +526,23 @@ export default function CustomerCheckoutPage() {
         };
       });
 
-      const orderPayload = createOrderPayload(
-        pendingOrderNumber,
-        cleanCustomerName,
-        pendingPickupCode,
-        financialTotals,
+      const submitOrder = (orderNumber: string): Promise<CreatedOrder> =>
+        submitOrderWithItems(createOrderPayload(orderNumber, cleanCustomerName, financialTotals), orderItems);
+
+      // The order number is made here, so two orders can rarely ask for the
+      // same one. The API answers with a code, and the order is sent again
+      // under a fresh number.
+      const createdOrder = await submitOrder(pendingOrderNumber).catch(
+        async (error: unknown) => {
+          if (!(error instanceof QrOrderRequestError) || error.code !== "order_number_taken") {
+            throw error;
+          }
+
+          return submitOrder(`${pendingOrderNumber.split("-")[0]}-${Date.now()}`);
+        },
       );
-      const createdOrder = await submitOrderWithItems(orderPayload, orderItems);
 
       broadcastNewOrder(createdOrder.id);
-
-      await updateTableSessionStats(createdOrder.id, financialTotals.total);
 
       // Trigger Web Push to Cashiers
       await sendOrderNotification(createdOrder.id, createdOrder.order_number, ["cashier", "owner", "manager"]);
@@ -545,22 +577,34 @@ export default function CustomerCheckoutPage() {
 
       localStorage.setItem("current_order_id", createdOrder.id);
 
-      if (pendingPickupCode) {
-        localStorage.setItem("current_pickup_code", pendingPickupCode);
+      // The pickup code comes from the server with the saved order.
+      const pickupCode = createdOrder.pickup_code;
+
+      if (pickupCode) {
+        localStorage.setItem("current_pickup_code", pickupCode);
       }
 
       localStorage.removeItem("customer_cart");
 
-      if (pendingPickupCode) {
-        router.push(`/customer/track?code=${encodeURIComponent(pendingPickupCode)}`);
+      if (pickupCode) {
+        router.push(`/customer/track?code=${encodeURIComponent(pickupCode)}`);
         return;
       }
 
       router.push("/customer/track");
     } catch (error) {
       console.error("Payment confirmation error:", JSON.stringify(error, null, 2), error);
-      showError("Failed to confirm payment. Please try again.");
+      // A refusal says what to do (scan again, an item changed). Only a failure
+      // of the server or the network gets the generic message.
+      showError(
+        error instanceof QrOrderRequestError && error.status < 500
+          ? error.message
+          : "Failed to confirm payment. Please try again.",
+      );
       setIsSubmitting(false);
+      // After a saved order the page only navigates away, so the guard stays
+      // on: there is nothing left to submit.
+      submittingOrder.current = false;
       throw error;
     }
   };
@@ -611,6 +655,7 @@ export default function CustomerCheckoutPage() {
           <input
             type="text"
             value={customerName}
+            maxLength={120}
             onChange={(event) => setCustomerName(event.target.value)}
             placeholder={isTakeaway ? "Required for pickup" : "Optional"}
             className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-gray-900 focus:border-transparent"
@@ -637,6 +682,7 @@ export default function CustomerCheckoutPage() {
           </label>
           <textarea
             value={notes}
+            maxLength={1000}
             onChange={(event) => setNotes(event.target.value)}
             placeholder="Any special requests?"
             rows={3}

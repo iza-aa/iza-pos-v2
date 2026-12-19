@@ -7,6 +7,7 @@ import {
   ExclamationTriangleIcon,
 } from "@heroicons/react/24/outline";
 import LoadingScreen from "@/app/components/customer/LoadingScreen";
+import { saveCustomerTableToken } from "@/lib/customer/customerSession";
 
 interface TableSessionData {
   session_id: string;
@@ -95,7 +96,7 @@ function parseStoredTableSession(value: string | null): StoredTableSession | nul
   }
 }
 
-function saveTableSession(data: TableSessionData) {
+function saveTableSession(data: TableSessionData, tableToken: string) {
   const sessionPayload: StoredTableSession = {
     session_id: data.session_id,
     table_id: data.table_id,
@@ -108,6 +109,8 @@ function saveTableSession(data: TableSessionData) {
   };
 
   localStorage.setItem("customer_table_session", JSON.stringify(sessionPayload));
+  // The order API asks for this token again to accept a dine-in order.
+  saveCustomerTableToken(tableToken);
   localStorage.removeItem("customer_table");
   localStorage.removeItem("table_session_start");
 }
@@ -167,7 +170,7 @@ export default function CustomerTableSessionPage() {
           return;
         }
 
-        saveTableSession(result.data);
+        saveTableSession(result.data, tableId);
 
         setLoadingMessage("Opening menu...");
 

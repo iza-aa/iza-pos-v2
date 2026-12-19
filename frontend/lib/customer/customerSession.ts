@@ -23,6 +23,7 @@ type ValidateTableSessionResponse =
     };
 
 const TABLE_SESSION_STORAGE_KEY = "customer_table_session";
+const TABLE_TOKEN_STORAGE_KEY = "customer_table_token";
 const LEGACY_TABLE_STORAGE_KEY = "customer_table";
 const LEGACY_TABLE_START_KEY = "table_session_start";
 
@@ -30,8 +31,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+/**
+ * The token inside the table QR code the customer scanned. The order API
+ * requires it for a dine-in order, so the order is tied to the table on the
+ * code. A code can be photographed, so this ties an order to a table and not
+ * to the person holding the phone.
+ */
+export function getStoredCustomerTableToken(): string | null {
+  return localStorage.getItem(TABLE_TOKEN_STORAGE_KEY);
+}
+
+export function saveCustomerTableToken(token: string): void {
+  localStorage.setItem(TABLE_TOKEN_STORAGE_KEY, token);
+}
+
 export function clearCustomerTableSession(): void {
   localStorage.removeItem(TABLE_SESSION_STORAGE_KEY);
+  localStorage.removeItem(TABLE_TOKEN_STORAGE_KEY);
   localStorage.removeItem(LEGACY_TABLE_STORAGE_KEY);
   localStorage.removeItem(LEGACY_TABLE_START_KEY);
 }

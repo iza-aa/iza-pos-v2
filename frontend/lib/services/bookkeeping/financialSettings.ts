@@ -11,6 +11,37 @@ export const defaultFinancialSettings: BookkeepingFinancialSettings = {
   updatedBy: null,
 };
 
+export type FinancialSettingsRow = {
+  tax_enabled: boolean | null;
+  tax_label: string | null;
+  tax_rate: number | string | null;
+  service_charge_enabled: boolean | null;
+  service_charge_rate: number | string | null;
+  prices_include_tax: boolean | null;
+  updated_at?: string | null;
+};
+
+const toNumber = (value: unknown) => {
+  const parsed = Number(value ?? 0);
+  return Number.isFinite(parsed) ? parsed : 0;
+};
+
+/** Maps one row of `bookkeeping_financial_settings`; null falls back to the defaults. */
+export const mapFinancialSettingsRow = (row: FinancialSettingsRow | null): BookkeepingFinancialSettings => {
+  if (!row) return defaultFinancialSettings;
+
+  return {
+    taxEnabled: Boolean(row.tax_enabled),
+    taxLabel: row.tax_label || defaultFinancialSettings.taxLabel,
+    taxRate: toNumber(row.tax_rate),
+    serviceChargeEnabled: Boolean(row.service_charge_enabled),
+    serviceChargeRate: toNumber(row.service_charge_rate),
+    pricesIncludeTax: Boolean(row.prices_include_tax),
+    updatedAt: row.updated_at ?? null,
+    updatedBy: null,
+  };
+};
+
 export type OrderFinancialTotals = {
   subtotal: number;
   serviceCharge: number;

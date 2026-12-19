@@ -14,6 +14,8 @@ import {
   type CustomerTableSession,
   validateStoredCustomerTableSession,
 } from "@/lib/customer/customerSession";
+import { changeCartQuantity } from "@/lib/customer/cartQuantity";
+import { QR_ORDER_LIMITS } from "@/lib/orders/qrOrderRequest";
 import { getProductKitchenAvailability } from "@/lib/services/inventory/inventoryBatchService";
 import {
   calculateOrderFinancialTotals,
@@ -424,12 +426,18 @@ export default function CustomerMenuPage() {
         return (!startsAt || startsAt <= today) && (!endsAt || endsAt >= today);
       })
       .map((bundle) => {
+        // A product the menu did not load is not available, and the order API
+        // does not sell a bundle that is missing one of its products.
+        let complete = true;
         const items = itemRows
           .filter((item) => item.bundle_id === bundle.id)
           .sort((left, right) => Number(left.sort_order ?? 0) - Number(right.sort_order ?? 0))
           .map((item) => {
             const product = item.product_id ? productById.get(item.product_id) : undefined;
-            if (!product) return null;
+            if (!product) {
+              complete = false;
+              return null;
+            }
             return {
               id: item.id,
               productId: product.id,
@@ -444,20 +452,25 @@ export default function CustomerMenuPage() {
         const normalPrice = items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
 
         return {
-          id: bundle.id,
-          name: bundle.name || "Menu Bundle",
-          description: bundle.description || "",
-          bundlePrice: Number(bundle.bundle_price) || 0,
-          normalPrice,
-          items,
-        } satisfies MenuBundle;
+          complete,
+          bundle: {
+            id: bundle.id,
+            name: bundle.name || "Menu Bundle",
+            description: bundle.description || "",
+            bundlePrice: Number(bundle.bundle_price) || 0,
+            normalPrice,
+            items,
+          } satisfies MenuBundle,
+        };
       })
       .filter(
-        (bundle) =>
-          bundle.items.length >= 2 &&
-          bundle.bundlePrice > 0 &&
-          bundle.items.every((item) => item.available),
-      );
+        (entry) =>
+          entry.complete &&
+          entry.bundle.items.length >= 2 &&
+          entry.bundle.bundlePrice > 0 &&
+          entry.bundle.items.every((item) => item.available),
+      )
+      .map((entry) => entry.bundle);
 
     setBundles(activeBundles);
   }
@@ -553,7 +566,10 @@ export default function CustomerMenuPage() {
         price: unitBundlePrice,
         quantity: item.quantity,
         image: item.image ?? "",
-        variants: [{ optionName: `Bundle: ${bundle.name}` }],
+        // The id and the set size let the cart move this line by whole sets.
+        variants: [
+          { optionName: `Bundle: ${bundle.name}`, bundleId: bundle.id, bundleQuantity: item.quantity },
+        ],
       } satisfies CartItem;
     });
 
@@ -561,19 +577,14 @@ export default function CustomerMenuPage() {
   };
 
   const updateQuantity = (itemId: string, change: number) => {
+    // A bundle line moves by whole sets, so the bundle price keeps applying.
     setCart((currentCart) =>
-      currentCart
-        .map((item) => {
-          if (item.id !== itemId) {
-            return item;
-          }
-
-          return {
-            ...item,
-            quantity: item.quantity + change,
-          };
-        })
-        .filter((item) => item.quantity > 0),
+      changeCartQuantity(
+        currentCart,
+        itemId,
+        change > 0 ? 1 : -1,
+        QR_ORDER_LIMITS.maxLineQuantity,
+      ),
     );
   };
 
