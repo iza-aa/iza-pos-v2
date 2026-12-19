@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { customerAuthBrake } from "@/lib/customer/customerAuthGate";
 import { createClient } from "@/lib/supabase/server";
 
 interface ResolveBody {
@@ -35,6 +36,9 @@ function createErrorResponse(error: string, status: number) {
 
 export async function POST(request: NextRequest) {
   try {
+    const turnedAway = customerAuthBrake(request);
+    if (turnedAway) return turnedAway;
+
     const body = (await request.json()) as ResolveBody;
     const identifier = normalizeIdentifier(body.identifier);
 

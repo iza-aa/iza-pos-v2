@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { customerAuthBrake } from "@/lib/customer/customerAuthGate";
 import { createClient } from "@/lib/supabase/server";
 
 interface ForgotBody {
@@ -7,6 +8,9 @@ interface ForgotBody {
 
 export async function POST(request: NextRequest) {
   try {
+    const turnedAway = customerAuthBrake(request);
+    if (turnedAway) return turnedAway;
+
     const body = (await request.json().catch(() => ({}))) as ForgotBody;
     const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : null;
 

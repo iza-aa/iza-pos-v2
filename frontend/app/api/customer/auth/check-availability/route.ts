@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { customerAuthBrake } from "@/lib/customer/customerAuthGate";
 import { createClient } from "@/lib/supabase/server";
 
 interface CheckAvailabilityBody {
@@ -75,6 +76,9 @@ function createUnavailableResponse(
 
 export async function POST(request: NextRequest) {
   try {
+    const turnedAway = customerAuthBrake(request);
+    if (turnedAway) return turnedAway;
+
     const body = (await request.json()) as CheckAvailabilityBody;
     const phone = normalizePhone(body.phone);
     const email = normalizeEmail(body.email);
