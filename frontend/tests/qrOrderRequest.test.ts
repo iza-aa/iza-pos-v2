@@ -45,7 +45,31 @@ test("accepts a dine-in order and keeps only the fields the server uses", () => 
     table_session_id: SESSION_ID,
     customer_token: null,
     items: [{ product_id: "p-coffee", quantity: 1, variants: null }],
+    expected_total: null,
   });
+});
+
+test("keeps the total the customer saw, from the body or from the order", () => {
+  // A page that sends it lets the server stop an order whose price changed
+  // after the customer paid; an older page sends none.
+  const inBody = parseQrOrderRequest({ ...dineInOrder(), expected_total: 55000 });
+  const inOrder = parseQrOrderRequest({
+    ...dineInOrder(),
+    order: { ...dineInOrder().order, expected_total: 55000 },
+  });
+
+  assert.equal(inBody.ok && inBody.value.expected_total, 55000);
+  assert.equal(inOrder.ok && inOrder.value.expected_total, 55000);
+  assert.equal(parseQrOrderRequest({ ...dineInOrder(), expected_total: null }).ok, true);
+});
+
+test("rejects an expected total that is not an amount of money", () => {
+  // It is only compared, never charged. Still, a total that is text, a
+  // fraction, or out of range is not a total the customer saw: every total is
+  // whole rupiah.
+  for (const expected_total of ["55000", 55000.5, -1, Number.POSITIVE_INFINITY, Number.NaN, {}]) {
+    assert.equal(parseQrOrderRequest({ ...dineInOrder(), expected_total }).ok, false);
+  }
 });
 
 test("rejects a dine-in order that carries no table QR token", () => {
@@ -108,6 +132,53 @@ test("reads notes that are only spaces as no notes", () => {
   assert.equal(result.ok, true);
   if (!result.ok) return;
   assert.equal(result.value.notes, null);
+});
+
+test("refuses a name or notes with characters that change how the text shows", () => {
+  // Staff read these off a screen. A reversed run, a zero-width space or a
+  // broken character lets a name or a note read differently from what is there.
+  const withName = (customer_name: string) =>
+    parseQrOrderRequest({ ...dineInOrder(), order: { ...dineInOrder().order, customer_name } });
+  const withNotes = (notes: string) =>
+    parseQrOrderRequest({ ...dineInOrder(), order: { ...dineInOrder().order, notes } });
+
+  assert.equal(withName("Bu\u202Edi").ok, false);
+  assert.equal(withName("Bu\u200Bdi").ok, false);
+  assert.equal(withName("Bu\uFEFFdi").ok, false);
+  assert.equal(withName("Bu\uD800di").ok, false);
+  assert.equal(withName("Bu\tdi").ok, false);
+  assert.equal(withName("Bu\u00ADdi").ok, false);
+  assert.equal(withName("Bu\u034Fdi").ok, false);
+  assert.equal(withNotes("no \u2066ice\u2069").ok, false);
+  assert.equal(withNotes("no \uDFFFice").ok, false);
+});
+
+test("keeps line breaks in notes, joined scripts and emoji in a name", () => {
+  // The two joiners are how some scripts and emoji sequences are written.
+  const result = parseQrOrderRequest({
+    ...dineInOrder(),
+    order: {
+      ...dineInOrder().order,
+      customer_name: "Budi \u{1F469}\u200D\u{1F4BB}",
+      notes: "less sugar\n\tno ice\r\nthanks",
+    },
+  });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.value.customer_name, "Budi \u{1F469}\u200D\u{1F4BB}");
+  assert.equal(result.value.notes, "less sugar\n\tno ice\r\nthanks");
+});
+
+test("keeps a name typed as a letter and its accent as the composed letter", () => {
+  const result = parseQrOrderRequest({
+    ...dineInOrder(),
+    order: { ...dineInOrder().order, customer_name: "Budi\u0301" },
+  });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.value.customer_name, "Bud\u00ED");
 });
 
 test("rejects an order number whose prefix does not match the order type", () => {

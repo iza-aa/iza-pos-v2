@@ -6,7 +6,8 @@ import { isTableQrValue } from "../customer/tableQr.js";
  * Anything about money or identity that the browser used to decide (subtotal,
  * tax, total, customer_id, table number, pickup code) is dropped here. Prices
  * come from qrOrderPricing, the table from the QR token, the customer from a
- * signed token and the pickup code from the server.
+ * signed token and the pickup code from the server. The one amount kept is
+ * the total the customer saw, which the order then has to cost.
  */
 
 export const QR_ORDER_LIMITS = { maxItems: 30, maxLineQuantity: 50, maxVariantsPerLine: 20 } as const;
@@ -32,6 +33,11 @@ export type QrOrderRequestValue = {
   table_session_id: string | null;
   customer_token: string | null;
   items: QrOrderRequestItem[];
+  /**
+   * The total the customer saw and paid, which the order has to cost. Null when
+   * the page sends none: an older page does not.
+   */
+  expected_total: number | null;
 };
 
 export type QrOrderRequestResult =
@@ -56,6 +62,35 @@ const trimmedString = (value: unknown, maxLength: number): string | null => {
   const trimmed = value.trim();
   return trimmed.length > 0 && trimmed.length <= maxLength ? trimmed : null;
 };
+
+/*
+ * Characters that change how the text around them shows or hides: format
+ * characters (zero-width ones, bidi overrides and isolates, the soft hyphen),
+ * the combining grapheme joiner, and the half of a broken surrogate pair. The
+ * two joiners (U+200C, U+200D) are format characters too, but they stay,
+ * because scripts and emoji sequences are written with them.
+ */
+const FORMAT_CHARACTER = /[\p{Cf}\u034F\p{Cs}]/u;
+const JOINER = /[\u200C\u200D]/g;
+const CONTROL_CHARACTER = /\p{Cc}/u;
+const CONTROL_CHARACTER_EXCEPT_LINE_BREAKS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/u;
+
+/**
+ * The text a customer typed, as one text: composed, so that the same
+ * characters typed on different keyboards are one string, and never with a
+ * character that changes how the rest of it shows. Null when it is not text,
+ * is blank, is too long, or cannot be shown as it was typed.
+ */
+function customerText(value: unknown, maxLength: number, lineBreaks: boolean): string | null {
+  if (typeof value !== "string") return null;
+
+  const composed = value.normalize("NFC");
+  const control = lineBreaks ? CONTROL_CHARACTER_EXCEPT_LINE_BREAKS : CONTROL_CHARACTER;
+  if (FORMAT_CHARACTER.test(composed.replace(JOINER, "")) || control.test(composed)) return null;
+
+  const trimmed = composed.trim();
+  return trimmed.length > 0 && trimmed.length <= maxLength ? trimmed : null;
+}
 
 /** Reads a field from the top level of the body or, for older pages, from the order object. */
 const readField = (body: Record<string, unknown>, order: Record<string, unknown>, key: string): unknown =>
@@ -102,7 +137,7 @@ export function parseQrOrderRequest(body: unknown): QrOrderRequestResult {
   if (!isRecord(order)) return INVALID_ORDER;
 
   const orderNumber = trimmedString(order.order_number, 32);
-  const customerName = trimmedString(order.customer_name, 120);
+  const customerName = customerText(order.customer_name, 120, false);
   const orderType = order.order_type;
   const fulfillmentMethod = order.fulfillment_method;
   const items = parseItems(body.items);
@@ -119,18 +154,20 @@ export function parseQrOrderRequest(body: unknown): QrOrderRequestResult {
 
   let notes: string | null = null;
 
-  if (typeof order.notes === "string" && order.notes.trim() !== "") {
-    notes = trimmedString(order.notes, 1000);
+  if (typeof order.notes === "string") {
+    notes = customerText(order.notes, 1000, true);
 
-    // Notes that are too long are refused; notes that are only spaces are none.
-    if (!notes) return INVALID_ORDER;
-  } else if (order.notes !== undefined && order.notes !== null && typeof order.notes !== "string") {
+    // Notes that are too long, or that cannot be shown as typed, are refused;
+    // notes that are only spaces are none.
+    if (!notes && order.notes.trim() !== "") return INVALID_ORDER;
+  } else if (order.notes !== undefined && order.notes !== null) {
     return INVALID_ORDER;
   }
 
   const tableToken = readField(body, order, "table_token");
   const tableSessionId = readField(body, order, "table_session_id");
   const customerToken = readField(body, order, "customer_token");
+  const expectedTotal = readField(body, order, "expected_total");
 
   if (
     customerToken !== undefined &&
@@ -139,6 +176,19 @@ export function parseQrOrderRequest(body: unknown): QrOrderRequestResult {
   ) {
     return INVALID_ORDER;
   }
+
+  // The total is only compared with the order's price, never charged. Still,
+  // text, a fraction or a number out of range is not a total the customer saw:
+  // every total is whole rupiah.
+  if (
+    expectedTotal !== undefined &&
+    expectedTotal !== null &&
+    (typeof expectedTotal !== "number" || !Number.isSafeInteger(expectedTotal) || expectedTotal < 0)
+  ) {
+    return INVALID_ORDER;
+  }
+
+  const expectedTotalValue = typeof expectedTotal === "number" ? expectedTotal : null;
 
   if (isDineIn) {
     const token = typeof tableToken === "string" ? tableToken.trim() : "";
@@ -161,6 +211,7 @@ export function parseQrOrderRequest(body: unknown): QrOrderRequestResult {
         table_session_id: sessionId,
         customer_token: (customerToken as string | null) ?? null,
         items,
+        expected_total: expectedTotalValue,
       },
     };
   }
@@ -177,6 +228,7 @@ export function parseQrOrderRequest(body: unknown): QrOrderRequestResult {
       table_session_id: null,
       customer_token: (customerToken as string | null) ?? null,
       items,
+      expected_total: expectedTotalValue,
     },
   };
 }

@@ -14,8 +14,6 @@ export type ExistingQrOrderRecord = QrOrderRecord & {
 export type QrOrderItemFacts = {
   product_id: string;
   quantity: number;
-  base_price: number;
-  total_price: number;
 };
 
 export type QrOrderSubmissionDependencies<TOrder, TItem> = {
@@ -66,9 +64,14 @@ export class QrOrderSubmissionError extends Error {
 }
 
 const describeItem = (item: QrOrderItemFacts): string =>
-  JSON.stringify([item.product_id, item.quantity, Number(item.base_price), Number(item.total_price)]);
+  JSON.stringify([item.product_id, item.quantity]);
 
-/** Whether two lists of items are the same lines, in the same quantities at the same prices. */
+/**
+ * Whether two lists of items are the same lines in the same quantities. Prices
+ * are left out: they are the server's, read again on every request, so an
+ * order sent again after a price changed is still the order that was saved,
+ * at the price it was saved with.
+ */
 function sameItems(saved: QrOrderItemFacts[], sent: QrOrderItemFacts[]): boolean {
   // An order without items was never completed, so it is nobody's order.
   if (saved.length === 0 || saved.length !== sent.length) return false;

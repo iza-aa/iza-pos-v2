@@ -5,6 +5,7 @@
 import type { BookkeepingFinancialSettings } from "../services/bookkeeping/bookkeepingTypes";
 import {
   assembleQrOrder,
+  type AssembledQrOrder,
   type QrOrderItemInsert,
   type QrOrderInsert,
   type QrOrderTableContext,
@@ -44,6 +45,31 @@ export const RESCAN_TABLE_MESSAGE =
  * filling the kitchen with orders.
  */
 export const SESSION_ORDER_LIMIT = { maxOrders: 10, windowMs: 10 * 60_000 } as const;
+
+/*
+ * The customer pays in the menu before the order is sent. An order that costs
+ * something else by the time it arrives is not the order they paid for, so it
+ * is refused and they are told what it costs now.
+ */
+export const TOTAL_CHANGED_MESSAGE =
+  "The price changed while you were paying. Please check your order and pay again.";
+
+/** What an order costs now, line by line, in the order the lines were sent. */
+export type QrOrderPricingQuote = {
+  items: { product_id: string; quantity: number; unit_price: number }[];
+  subtotal: number;
+  service_charge: number;
+  tax: number;
+  total: number;
+};
+
+/**
+ * A saved order with what it costs. An order that was sent again is only
+ * identified, never read back in full, so it carries no totals.
+ */
+export type PlacedQrOrder = QrOrderRecord & {
+  totals: { subtotal: number; tax: number; total: number } | null;
+};
 
 export type QrOrderStoreTable = {
   id: string;
@@ -93,14 +119,41 @@ export type QrOrderPlacementDependencies = {
 export class QrOrderRejection extends Error {
   readonly status: number;
 
-  constructor(message: string, status: number, options?: { cause?: unknown }) {
+  /** Names the refusal for the page when the page acts on it. */
+  readonly code: string | undefined;
+
+  /** What the order costs now. Sent with `total_changed`. */
+  readonly pricing: QrOrderPricingQuote | undefined;
+
+  constructor(
+    message: string,
+    status: number,
+    options?: { cause?: unknown; code?: string; pricing?: QrOrderPricingQuote },
+  ) {
     super(message, options);
     this.name = "QrOrderRejection";
     this.status = status;
+    this.code = options?.code;
+    this.pricing = options?.pricing;
   }
 }
 
 type ResolvedTable = QrOrderTableContext & { session_id: string };
+
+/** What the order costs now, for the customer to see when the price changed under them. */
+function pricingQuote(assembled: AssembledQrOrder): QrOrderPricingQuote {
+  return {
+    items: assembled.items.map((item) => ({
+      product_id: item.product_id,
+      quantity: item.quantity,
+      unit_price: item.base_price,
+    })),
+    subtotal: assembled.totals.subtotal,
+    service_charge: assembled.totals.serviceCharge,
+    tax: assembled.totals.tax,
+    total: assembled.totals.total,
+  };
+}
 
 /**
  * A dine-in order is tied to the table whose QR code was scanned: the token
@@ -137,7 +190,7 @@ export async function placeQrOrder(
   store: QrOrderStore,
   value: QrOrderRequestValue,
   dependencies: QrOrderPlacementDependencies,
-): Promise<QrOrderRecord> {
+): Promise<PlacedQrOrder> {
   const now = dependencies.now ?? new Date();
   const table = await resolveOrderTable(store, value);
 
@@ -172,11 +225,18 @@ export async function placeQrOrder(
     kitchenStatusByProduct,
   });
 
+  // Set only by the createOrder this flow asked for: an order that was sent
+  // again, or that a twin request saved first, is handed back without it.
+  const saved = { order: null as QrOrderRecord | null };
+
   const order = await createQrOrderWithItems(
     {
       findByOrderNumber: (orderNumber) => store.findByOrderNumber(orderNumber),
       findOrderItems: (orderId) => store.findOrderItems(orderId),
-      createOrder: () => store.createOrder(assembled.order),
+      createOrder: async (record) => {
+        saved.order = await store.createOrder(record);
+        return saved.order;
+      },
       insertItems: (orderId, items) => store.insertItems(orderId, items),
       deleteOrder: (orderId) => store.deleteOrder(orderId),
     },
@@ -187,10 +247,18 @@ export async function placeQrOrder(
       order: assembled.order,
       items: assembled.items,
       /*
-       * An order that is sent again is handed back before this runs, so a
-       * table at its limit can still confirm the order it already placed.
+       * An order that is sent again is handed back before this runs, so the
+       * checks below never turn an order that is already saved into a second
+       * one.
        */
       beforeCreate: async () => {
+        if (value.expected_total !== null && value.expected_total !== assembled.totals.total) {
+          throw new QrOrderRejection(TOTAL_CHANGED_MESSAGE, 409, {
+            code: "total_changed",
+            pricing: pricingQuote(assembled),
+          });
+        }
+
         if (!table) return;
 
         const since = new Date(now.getTime() - SESSION_ORDER_LIMIT.windowMs).toISOString();
@@ -220,5 +288,14 @@ export async function placeQrOrder(
     }
   }
 
-  return order;
+  return saved.order
+    ? {
+        ...order,
+        totals: {
+          subtotal: assembled.order.subtotal,
+          tax: assembled.order.tax,
+          total: assembled.order.total,
+        },
+      }
+    : { ...order, totals: null };
 }
