@@ -93,7 +93,7 @@ const NOTHING_TO_SEE = /[\p{Cf}\p{M}\u115F\u1160\u2800\u3164\uFFA0]/gu;
 const showsNothing = (text: string): boolean => text.replace(NOTHING_TO_SEE, "").trim().length === 0;
 
 export type CustomerTextResult = {
-  /** The text composed and trimmed, or null when nothing of it can be seen. */
+  /** The text composed and trimmed; null when the text shows nothing or is refused (see `refused`). */
   text: string | null;
   /** Why the server refuses the order because of this text; null when it does not. */
   refused: "cannot be shown" | "too long" | null;
@@ -119,24 +119,24 @@ export function readCustomerText(value: string, maxLength: number, lineBreaks: b
   return trimmed.length <= maxLength ? { text: trimmed, refused: null } : { text: null, refused: "too long" };
 }
 
-/**
- * The text a customer typed, or null when the order is refused because of it:
- * it is not text, shows nothing, is too long, or cannot be shown as it was typed.
- */
-function customerText(value: unknown, maxLength: number, lineBreaks: boolean): string | null {
-  if (typeof value !== "string") return null;
-
-  const result = readCustomerText(value, maxLength, lineBreaks);
-  return result.refused === null ? result.text : null;
-}
+/** What stops an order before the customer pays because of its name or its notes. */
+export type CustomerTextProblem = "no name" | "too long" | "cannot be shown";
 
 /**
  * What stops the order before the customer pays because of its name or its
  * notes, so that the server never refuses the order after the payment: a
  * takeaway order without a name, or a text the server refuses. Null when
  * nothing does. At a table an order without a name carries a made-up one.
+ *
+ * The page asks this, and not whether `readCustomerText` returned a text,
+ * when it decides whether a name is missing: a refused text comes back
+ * without one too.
  */
-export function customerTextProblem(name: string, notes: string, needsName: boolean) {
+export function customerTextProblem(
+  name: string,
+  notes: string,
+  needsName: boolean,
+): CustomerTextProblem | null {
   const typedName = readCustomerText(name, QR_ORDER_LIMITS.maxNameLength, false);
   const typedNotes = readCustomerText(notes, QR_ORDER_LIMITS.maxNotesLength, true);
 
@@ -191,7 +191,12 @@ export function parseQrOrderRequest(body: unknown): QrOrderRequestResult {
   if (!isRecord(order)) return INVALID_ORDER;
 
   const orderNumber = trimmedString(order.order_number, 32);
-  const customerName = customerText(order.customer_name, QR_ORDER_LIMITS.maxNameLength, false);
+  const typedName =
+    typeof order.customer_name === "string"
+      ? readCustomerText(order.customer_name, QR_ORDER_LIMITS.maxNameLength, false)
+      : null;
+  // The order needs a name: one that shows something and that is not refused.
+  const customerName = typedName && typedName.refused === null ? typedName.text : null;
   const orderType = order.order_type;
   const fulfillmentMethod = order.fulfillment_method;
   const items = parseItems(body.items);

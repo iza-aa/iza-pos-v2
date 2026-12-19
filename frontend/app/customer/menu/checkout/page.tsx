@@ -19,7 +19,12 @@ import {
   getStoredCustomerAccount,
   refreshStoredCustomerToken,
 } from "@/lib/customer/customerAccount";
-import { customerTextProblem, QR_ORDER_LIMITS, readCustomerText } from "@/lib/orders/qrOrderRequest";
+import {
+  customerTextProblem,
+  type CustomerTextProblem,
+  QR_ORDER_LIMITS,
+  readCustomerText,
+} from "@/lib/orders/qrOrderRequest";
 import {
   afterOrderNumberTaken,
   cartWithChangedQuantity,
@@ -161,6 +166,13 @@ function createFallbackCustomerName(
   return "Guest Take Away";
 }
 
+/** What the page tells the customer about a name or notes that stop the order. */
+function customerTextMessage(problem: CustomerTextProblem): string {
+  if (problem === "no name") return "Please enter your name for takeaway order";
+  if (problem === "too long") return "Your name or notes are too long. Please shorten them.";
+  return "Your name or notes contain a character that cannot be shown. Please type them again.";
+}
+
 export default function CustomerCheckoutPage() {
   const router = useRouter();
 
@@ -300,14 +312,15 @@ export default function CustomerCheckoutPage() {
       return false;
     }
 
-    // A name made only of characters that show nothing is no name: the field
-    // looks empty to the customer, and the server reads it as empty.
-    if (isTakeaway && readCustomerText(customerName, QR_ORDER_LIMITS.maxNameLength, false).text === null) {
+    // The button waits only for a takeaway order's name. A name or notes the
+    // server would refuse leave it on, so that the customer is told what is
+    // wrong instead of meeting a button that stays off without a word.
+    if (customerTextProblem(customerName, notes, isTakeaway) === "no name") {
       return false;
     }
 
     return true;
-  }, [cart.length, customerName, isSubmitting, isTakeaway]);
+  }, [cart.length, customerName, isSubmitting, isTakeaway, notes]);
 
   /*
    * Only what the server reads. It decides the rest itself: the signed-in
@@ -374,16 +387,8 @@ export default function CustomerCheckoutPage() {
 
     // Everything the order API refuses is caught here, before the customer pays.
     const textProblem = customerTextProblem(customerName, notes, isTakeaway);
-    if (textProblem === "no name") {
-      showError("Please enter your name for takeaway order");
-      return;
-    }
-    if (textProblem === "too long") {
-      showError("Your name or notes are too long. Please shorten them.");
-      return;
-    }
     if (textProblem) {
-      showError("Your name or notes contain a character that cannot be shown. Please type them again.");
+      showError(customerTextMessage(textProblem));
       return;
     }
 
@@ -428,6 +433,16 @@ export default function CustomerCheckoutPage() {
     setIsSubmitting(true);
 
     try {
+      /*
+       * The fields stay editable until the QRIS screen opens, so the name or
+       * the notes can have changed since placeOrder read them. They are read
+       * once more, and the order does not go out with text the server refuses.
+       */
+      const textProblem = customerTextProblem(customerName, notes, isTakeaway);
+      if (textProblem) {
+        throw new QrOrderRequestError(customerTextMessage(textProblem), 400, "customer_text");
+      }
+
       /*
        * The customer can sit on the QRIS screen for minutes, so a sign-in
        * renewed before the payment can run out again. The order is paid for
@@ -530,6 +545,12 @@ export default function CustomerCheckoutPage() {
         // QRIS screen closes on the page that now shows the new prices.
         showWarning(error.message);
         setShowQRISPayment(false);
+      } else if (error instanceof QrOrderRequestError && error.code === "customer_text") {
+        numberTakenInARow.current = 0;
+        // Nothing was saved. The name or the notes have to be changed first,
+        // so the QRIS screen closes on the page where the customer changes them.
+        showError(error.message);
+        setShowQRISPayment(false);
       } else if (error instanceof QrOrderRequestError && error.code === "order_number_taken") {
         numberTakenInARow.current += 1;
 
@@ -605,7 +626,7 @@ export default function CustomerCheckoutPage() {
           <input
             type="text"
             value={customerName}
-            maxLength={120}
+            maxLength={QR_ORDER_LIMITS.maxNameLength}
             onChange={(event) => setCustomerName(event.target.value)}
             placeholder={isTakeaway ? "Required for pickup" : "Optional"}
             className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-gray-900 focus:border-transparent"
@@ -632,7 +653,7 @@ export default function CustomerCheckoutPage() {
           </label>
           <textarea
             value={notes}
-            maxLength={1000}
+            maxLength={QR_ORDER_LIMITS.maxNotesLength}
             onChange={(event) => setNotes(event.target.value)}
             placeholder="Any special requests?"
             rows={3}

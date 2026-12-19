@@ -283,6 +283,13 @@ test("stops before payment exactly what the server refuses because of the name o
   assert.equal(customerTextProblem("Budi", "x".repeat(1001), false), "too long");
   // At a table the order carries a made-up name instead.
   assert.equal(customerTextProblem(" \u200D ", " \u200B ", false), null);
+
+  // A refused name comes back without a text, like a missing one. It is still
+  // reported as refused: the page keeps its pay button on for it, so that the
+  // customer is told what is wrong instead of meeting a button that stays off.
+  assert.equal(customerTextProblem("Bu\u200Bdi", "", true), "cannot be shown");
+  assert.equal(customerTextProblem("x".repeat(121), "", true), "too long");
+  assert.equal(customerTextProblem("", "no \u2066ice", true), "cannot be shown");
 });
 
 test("rejects an order number whose prefix does not match the order type", () => {
