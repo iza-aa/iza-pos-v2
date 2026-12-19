@@ -6,8 +6,8 @@ import { parseQrOrderRequest, type QrOrderRequestValue } from "./qrOrderRequest.
 import { QrOrderRejection, type PlacedQrOrder } from "./qrOrderService.ts";
 import { readJsonBody } from "../security/requestBody.ts";
 import {
+  clientAddressBucket,
   checkRequestRateLimit,
-  getClientIp,
   type RateLimitPolicy,
   type RateLimitStore,
 } from "../security/requestRateLimit.ts";
@@ -69,12 +69,12 @@ export async function admitQrOrderRequest(
 
   // With no address to count for there is no bucket to fill. One shared
   // bucket for every such request would let anyone lock every customer out.
-  const clientIp = getClientIp(request);
+  const clientBucket = clientAddressBucket(request);
 
-  if (clientIp) {
+  if (clientBucket) {
     const flood = checkRequestRateLimit(
       options.store,
-      `flood:${clientIp}`,
+      `flood:${clientBucket}`,
       QR_ORDER_FLOOD_POLICY,
       options.now,
     );
@@ -94,10 +94,10 @@ export async function admitQrOrderRequest(
   // Only a request that is an order counts against the order limit, so a
   // mistyped or stale page does not use it up. Malformed requests cost no
   // more than the flood brake above already bounds.
-  if (clientIp) {
+  if (clientBucket) {
     const orders = checkRequestRateLimit(
       options.store,
-      `order:${clientIp}`,
+      `order:${clientBucket}`,
       QR_ORDER_PLACEMENT_POLICY,
       options.now,
     );

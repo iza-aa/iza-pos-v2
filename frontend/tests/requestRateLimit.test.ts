@@ -4,7 +4,7 @@ import test from "node:test";
 import {
   checkRequestRateLimit,
   createRateLimitStore,
-  getClientIp,
+  clientAddressBucket,
 } from "../lib/security/requestRateLimit.ts";
 
 const MINUTE = 60_000;
@@ -70,33 +70,33 @@ test("forgets the client that has been idle longest, not the one seen first", ()
 const requestWithHeaders = (headers: Record<string, string>) =>
   new Request("https://example.test/api/customer/qr-order", { headers });
 
-test("names the client by the address the platform in front of the app reports", () => {
+test("names the client by the bucket of the address the platform in front of the app reports", () => {
   // The platform sets x-real-ip to the address that connected to it, whatever
   // the client wrote into the forwarding header.
   const behindPlatform = requestWithHeaders({
     "x-real-ip": "203.0.113.7",
     "x-forwarded-for": "198.51.100.2, 203.0.113.7",
   });
-  assert.equal(getClientIp(behindPlatform), "203.0.113.7");
+  assert.equal(clientAddressBucket(behindPlatform), "203.0.113.7");
 
   // Without it, the last entry is the one the forwarder added: the client
   // chooses every entry before it.
   const forwarded = requestWithHeaders({ "x-forwarded-for": "198.51.100.2, 203.0.113.7" });
-  assert.equal(getClientIp(forwarded), "203.0.113.7");
+  assert.equal(clientAddressBucket(forwarded), "203.0.113.7");
 });
 
 test("names no client when no address is reported", () => {
-  assert.equal(getClientIp(requestWithHeaders({})), null);
-  assert.equal(getClientIp(requestWithHeaders({ "x-forwarded-for": " , " })), null);
+  assert.equal(clientAddressBucket(requestWithHeaders({})), null);
+  assert.equal(clientAddressBucket(requestWithHeaders({ "x-forwarded-for": " , " })), null);
 });
 
 test("ignores a reported address that is not an address", () => {
   // Only a real address names a client; anything else would let a caller pick
   // or dodge a bucket by sending text.
-  assert.equal(getClientIp(requestWithHeaders({ "x-real-ip": "unknown" })), null);
-  assert.equal(getClientIp(requestWithHeaders({ "x-real-ip": "999.1.1.1" })), null);
+  assert.equal(clientAddressBucket(requestWithHeaders({ "x-real-ip": "unknown" })), null);
+  assert.equal(clientAddressBucket(requestWithHeaders({ "x-real-ip": "999.1.1.1" })), null);
   assert.equal(
-    getClientIp(
+    clientAddressBucket(
       requestWithHeaders({ "x-real-ip": "unknown", "x-forwarded-for": "198.51.100.2, 203.0.113.7" }),
     ),
     "203.0.113.7",
@@ -105,14 +105,14 @@ test("ignores a reported address that is not an address", () => {
 
 test("uses the last non-empty forwarding entry and nothing before a malformed one", () => {
   assert.equal(
-    getClientIp(requestWithHeaders({ "x-forwarded-for": "198.51.100.2, 203.0.113.7, " })),
+    clientAddressBucket(requestWithHeaders({ "x-forwarded-for": "198.51.100.2, 203.0.113.7, " })),
     "203.0.113.7",
   );
 
   // Skipping past a malformed last entry would hand the bucket to text the
   // client wrote, so the client stays unnamed instead.
   assert.equal(
-    getClientIp(requestWithHeaders({ "x-forwarded-for": "198.51.100.2, not-an-address" })),
+    clientAddressBucket(requestWithHeaders({ "x-forwarded-for": "198.51.100.2, not-an-address" })),
     null,
   );
 });
@@ -122,11 +122,11 @@ test("puts an IPv6 client and every other address in its /64 in one bucket", () 
   // start a fresh bucket for every request.
   const first = requestWithHeaders({ "x-real-ip": "2001:db8:1:2:3:4:5:6" });
   const second = requestWithHeaders({ "x-real-ip": "2001:db8:1:2:7000:8:9:10" });
-  assert.equal(getClientIp(first), "2001:db8:1:2::/64");
-  assert.equal(getClientIp(second), "2001:db8:1:2::/64");
+  assert.equal(clientAddressBucket(first), "2001:db8:1:2::/64");
+  assert.equal(clientAddressBucket(second), "2001:db8:1:2::/64");
 
   const shortened = requestWithHeaders({ "x-real-ip": "2001:db8::1" });
-  assert.equal(getClientIp(shortened), "2001:db8:0:0::/64");
+  assert.equal(clientAddressBucket(shortened), "2001:db8:0:0::/64");
 });
 
 test("counts an IPv4-mapped address as the IPv4 address it carries, however it is spelled", () => {
@@ -136,19 +136,19 @@ test("counts an IPv4-mapped address as the IPv4 address it carries, however it i
   const spellings = ["::ffff:203.0.113.7", "::FFFF:203.0.113.7", "0:0:0:0:0:ffff:203.0.113.7", "::ffff:cb00:7107"];
 
   for (const spelling of spellings) {
-    assert.equal(getClientIp(requestWithHeaders({ "x-real-ip": spelling })), "203.0.113.7", spelling);
+    assert.equal(clientAddressBucket(requestWithHeaders({ "x-real-ip": spelling })), "203.0.113.7", spelling);
   }
 });
 
 test("reads an address with leading zeros, and refuses text that only looks like one", () => {
-  assert.equal(getClientIp(requestWithHeaders({ "x-real-ip": "010.001.002.003" })), "10.1.2.3");
+  assert.equal(clientAddressBucket(requestWithHeaders({ "x-real-ip": "010.001.002.003" })), "10.1.2.3");
 
   // An IPv4 address inside an IPv6 address belongs to that network, which is
   // the client here, not to the IPv4 client it spells.
-  assert.equal(getClientIp(requestWithHeaders({ "x-real-ip": "2001:db8::1.2.3.4" })), "2001:db8:0:0::/64");
+  assert.equal(clientAddressBucket(requestWithHeaders({ "x-real-ip": "2001:db8::1.2.3.4" })), "2001:db8:0:0::/64");
 
   const notAnAddress = ["1::2::3", "1:2:3:4:5:6:7", "1.2.3.4:5678", "fe80::1%eth0", "1.2.3.4.5"];
   for (const text of notAnAddress) {
-    assert.equal(getClientIp(requestWithHeaders({ "x-real-ip": text })), null, text);
+    assert.equal(clientAddressBucket(requestWithHeaders({ "x-real-ip": text })), null, text);
   }
 });

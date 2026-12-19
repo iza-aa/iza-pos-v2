@@ -75,11 +75,22 @@ const JOINER = /[\u200C\u200D]/g;
 const CONTROL_CHARACTER = /\p{Cc}/u;
 const CONTROL_CHARACTER_EXCEPT_LINE_BREAKS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/u;
 
+/*
+ * Characters that show nothing on their own: format characters, which are
+ * not meant to be seen; combining marks, which only sit on a letter; and
+ * fillers that are invisible whatever they are next to. A text made only of
+ * these and spaces shows nothing.
+ */
+const NOTHING_TO_SEE = /[\p{Cf}\p{M}\u115F\u1160\u2800\u3164\uFFA0]/gu;
+
+/** Whether nothing of a text can be seen. */
+const showsNothing = (text: string): boolean => text.replace(NOTHING_TO_SEE, "").trim().length === 0;
+
 /**
  * The text a customer typed, as one text: composed, so that the same
  * characters typed on different keyboards are one string, and never with a
  * character that changes how the rest of it shows. Null when it is not text,
- * is blank, is too long, or cannot be shown as it was typed.
+ * shows nothing, is too long, or cannot be shown as it was typed.
  */
 function customerText(value: unknown, maxLength: number, lineBreaks: boolean): string | null {
   if (typeof value !== "string") return null;
@@ -88,8 +99,10 @@ function customerText(value: unknown, maxLength: number, lineBreaks: boolean): s
   const control = lineBreaks ? CONTROL_CHARACTER_EXCEPT_LINE_BREAKS : CONTROL_CHARACTER;
   if (FORMAT_CHARACTER.test(composed.replace(JOINER, "")) || control.test(composed)) return null;
 
+  // Joiners and combining marks are legal here, so a text is blank when
+  // nothing of it can be seen, not only when it is empty.
   const trimmed = composed.trim();
-  return trimmed.length > 0 && trimmed.length <= maxLength ? trimmed : null;
+  return !showsNothing(trimmed) && trimmed.length <= maxLength ? trimmed : null;
 }
 
 /** Reads a field from the top level of the body or, for older pages, from the order object. */
@@ -158,8 +171,8 @@ export function parseQrOrderRequest(body: unknown): QrOrderRequestResult {
     notes = customerText(order.notes, 1000, true);
 
     // Notes that are too long, or that cannot be shown as typed, are refused;
-    // notes that are only spaces are none.
-    if (!notes && order.notes.trim() !== "") return INVALID_ORDER;
+    // notes that show nothing are none.
+    if (!notes && !showsNothing(order.notes)) return INVALID_ORDER;
   } else if (order.notes !== undefined && order.notes !== null) {
     return INVALID_ORDER;
   }

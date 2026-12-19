@@ -86,8 +86,8 @@ function getRateLimitStore(): RateLimitStore {
   return globalScope.qrOrderRateLimitStore;
 }
 
-function errorResponse(error: string, status: number, code?: string, details?: Record<string, unknown>) {
-  return NextResponse.json({ success: false, error, code, ...details }, { status });
+function errorResponse(error: string, status: number, code?: string) {
+  return NextResponse.json({ success: false, error, code }, { status });
 }
 
 async function loadCatalog(

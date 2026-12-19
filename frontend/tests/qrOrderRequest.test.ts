@@ -117,21 +117,26 @@ test("accepts a takeaway order without table fields and drops the pickup code it
   assert.equal(result.value.customer_token, "a.b.c");
 });
 
-test("reads notes that are only spaces as no notes", () => {
-  const result = parseQrOrderRequest({
-    order: {
-      order_number: "TA-1734600000000",
-      customer_name: "Budi",
-      order_type: "Take Away",
-      fulfillment_method: "counter_pickup",
-      notes: "   ",
-    },
-    items: [{ product_id: "p-coffee", quantity: 1 }],
-  });
+test("reads notes that show nothing as no notes", () => {
+  // Notes that cannot be shown as typed are refused, but nothing can be
+  // misread in notes that show nothing, invisible characters included.
+  const withNotes = (notes: string) =>
+    parseQrOrderRequest({
+      order: {
+        order_number: "TA-1734600000000",
+        customer_name: "Budi",
+        order_type: "Take Away",
+        fulfillment_method: "counter_pickup",
+        notes,
+      },
+      items: [{ product_id: "p-coffee", quantity: 1 }],
+    });
 
-  assert.equal(result.ok, true);
-  if (!result.ok) return;
-  assert.equal(result.value.notes, null);
+  for (const notes of ["   ", " \n\t ", "\u200D", " \u200B ", "\u0301", "\u3164"]) {
+    const result = withNotes(notes);
+    assert.equal(result.ok, true, JSON.stringify(notes));
+    if (result.ok) assert.equal(result.value.notes, null);
+  }
 });
 
 test("refuses a name or notes with characters that change how the text shows", () => {
@@ -151,6 +156,35 @@ test("refuses a name or notes with characters that change how the text shows", (
   assert.equal(withName("Bu\u034Fdi").ok, false);
   assert.equal(withNotes("no \u2066ice\u2069").ok, false);
   assert.equal(withNotes("no \uDFFFice").ok, false);
+});
+
+test("refuses a name that shows nothing", () => {
+  // Joiners and combining marks are invisible on their own, and these fillers
+  // are invisible always. A name made only of them would be a blank line on
+  // the staff's screen.
+  const withName = (customer_name: string) =>
+    parseQrOrderRequest({ ...dineInOrder(), order: { ...dineInOrder().order, customer_name } });
+
+  for (const customer_name of [
+    "\u200D",
+    " \u200C ",
+    "\u200C\u200C\u200C",
+    "\u0300\u0300",
+    "\u3164",
+    "\u115F",
+    "\u1160",
+    "\uFFA0",
+    "\u2800",
+    " \u200D\u3164\u0301 ",
+  ]) {
+    assert.equal(withName(customer_name).ok, false, JSON.stringify(customer_name));
+  }
+
+  // Next to text that shows something they stay, as typed.
+  const kept = withName("\u200CBudi\u200D");
+  assert.equal(kept.ok, true);
+  if (!kept.ok) return;
+  assert.equal(kept.value.customer_name, "\u200CBudi\u200D");
 });
 
 test("keeps line breaks in notes, joined scripts and emoji in a name", () => {

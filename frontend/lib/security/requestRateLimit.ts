@@ -109,11 +109,14 @@ function addressBucket(text: string): string | null {
 }
 
 /**
- * The address the platform in front of the app reports for the client, or
- * null when it reports none that is an address. Only an address names a
- * client: text would let a caller pick or dodge a bucket by sending it.
+ * The rate-limit bucket of the client the platform in front of the app
+ * reports, or null when it reports none that is an address. Only an address
+ * names a client: text would let a caller pick or dodge a bucket by sending
+ * it. The bucket is not the address as written: an IPv6 address counts per
+ * /64 and an IPv4-mapped one as the IPv4 address it carries, so one client
+ * lands in one bucket however its address is spelled.
  */
-export function getClientIp(request: Request): string | null {
+export function clientAddressBucket(request: Request): string | null {
   // The platform sets x-real-ip to the address that connected to it, whatever
   // the client wrote into the forwarding header.
   const realIp = addressBucket(request.headers.get("x-real-ip")?.trim() ?? "");

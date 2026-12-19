@@ -11,9 +11,10 @@ import type { QrOrderPricingQuote } from "./qrOrderService.ts";
  *
  * The page works out the totals from the prices the menu stored. The server
  * decides what the order really costs, and when it says that is something
- * else, its prices replace the page's. Those were worked out for the lines
- * they were priced with, so they are kept with the lines and dropped the
- * moment the lines change.
+ * else, its prices replace the page's: each line takes the price the server
+ * priced it at, which stays with the line. What the server said the whole
+ * order costs was worked out for the cart it was sent, so that does not
+ * survive a change to the cart.
  */
 
 /** One line of the customer's cart, as the menu stores it. */
@@ -101,8 +102,9 @@ export function cartWithServerPricing(cart: QrOrderCart, pricing: QrOrderPricing
 }
 
 /**
- * The cart after one press of a quantity button. The server's prices were
- * worked out for the cart it was sent, so they do not survive a change. A
+ * The cart after one press of a quantity button. What the server said the
+ * order costs was worked out for the cart it was sent, so it does not
+ * survive a change; its line prices stay, as they are the current prices. A
  * press that changes nothing returns the cart it was given.
  */
 export function cartWithChangedQuantity(cart: QrOrderCart, lineId: string, change: 1 | -1): QrOrderCart {

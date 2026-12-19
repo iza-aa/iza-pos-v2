@@ -79,13 +79,16 @@ test("leaves a line alone when the server's line is another product, or there is
   assert.deepEqual(shorterAnswer.items, [{ ...COFFEE, price: 27000 }, TEA]);
 });
 
-test("forgets the server's prices when a line's quantity changes", () => {
-  // They were worked out for the cart that was sent. After a change that cart
-  // is another order, whose price the page works out again from the menu.
-  const changed = cartWithChangedQuantity(cartOf([COFFEE, TEA], PRICING), "l-1", 1);
+test("forgets the server's totals when a line's quantity changes, and keeps its line prices", () => {
+  // The totals were worked out for the cart that was sent. After a change that
+  // cart is another order, whose totals the page works out again from the
+  // menu's settings. The prices the server priced the lines at stay: they are
+  // the current prices, whatever the quantity.
+  const priced = cartWithServerPricing(cartOf([COFFEE, TEA]), PRICING);
+  const changed = cartWithChangedQuantity(priced, "l-1", 1);
 
   assert.equal(changed.pricing, null);
-  assert.deepEqual(changed.items, [{ ...COFFEE, quantity: 2 }, TEA]);
+  assert.deepEqual(changed.items, [{ ...COFFEE, price: 27000, quantity: 2 }, { ...TEA, price: 20000 }]);
 });
 
 test("keeps the cart, and the server's prices, when a press changes nothing", () => {
