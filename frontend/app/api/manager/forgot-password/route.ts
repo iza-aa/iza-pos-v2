@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import crypto from "crypto";
 import { sendEmail } from "@/lib/services/emailService";
+import { passwordResetBaseUrl } from "@/lib/security/passwordResetLink";
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -64,8 +65,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const origin = req.headers.get("origin") || req.nextUrl.origin || process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
-  const resetLink = `${origin}/manager/reset-password?token=${resetToken}`;
+  const resetLink = `${passwordResetBaseUrl(req.nextUrl.origin)}/manager/reset-password?token=${resetToken}`;
   
   // Send Email via SMTP
   const emailHtml = `
