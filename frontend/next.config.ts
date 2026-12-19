@@ -39,9 +39,12 @@ const nextConfig: NextConfig = {
     ],
   },
 
-  // Both checks stay on: a build must fail on a type error or a lint error.
+  // Both checks stay on: a build must fail on a type error or a lint error. The
+  // build lints every directory that has TypeScript, not only the defaults
+  // (app, pages, components, lib, src).
   eslint: {
     ignoreDuringBuilds: false,
+    dirs: ["app", "lib", "tests", "worker"],
   },
 
   typescript: {

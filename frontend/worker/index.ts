@@ -8,7 +8,7 @@ const sw = self as unknown as ServiceWorkerGlobalScope;
 self.__WB_MANIFEST;
 
 // To disable all workbox logging during development
-// @ts-ignore
+// @ts-expect-error: the Workbox flag is not part of the ServiceWorkerGlobalScope type
 self.__WB_DISABLE_DEV_LOGS = true;
 
 sw.addEventListener('push', (event) => {
