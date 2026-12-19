@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { verifySupabaseJwt } from "@/lib/auth/supabaseJwt";
 import { isTableQrValue } from "@/lib/customer/tableQr.js";
+import { admitQrOrderRequest, placedOrderBody, rejectionBody } from "@/lib/orders/qrOrderHttp";
 import type { QrOrderItemInsert, QrOrderInsert } from "@/lib/orders/qrOrderAssembly";
 import type {
   QrOrderPricingBundle,
@@ -10,7 +11,6 @@ import type {
   QrOrderPricingVariantGroup,
   QrOrderPricingVariantOption,
 } from "@/lib/orders/qrOrderPricing";
-import { parseQrOrderRequest } from "@/lib/orders/qrOrderRequest";
 import {
   placeQrOrder,
   QrOrderRejection,
@@ -38,24 +38,17 @@ import {
   type FinancialSettingsRow,
 } from "@/lib/services/bookkeeping/financialSettings";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { readJsonBody } from "@/lib/security/requestBody";
-import {
-  checkRequestRateLimit,
-  createRateLimitStore,
-  getClientIp,
-  type RateLimitStore,
-} from "@/lib/security/requestRateLimit";
+import { createRateLimitStore, type RateLimitStore } from "@/lib/security/requestRateLimit";
 
 /*
  * Creates an order the customer paid through the QRIS flow in the menu.
  *
- * The browser only says what the customer chose. Prices, the table and the
- * customer identity are decided by placeQrOrder, which never sees anything
- * the browser claimed about them.
+ * The browser only says what the customer chose and what it showed them as
+ * the total. Prices, the table and the customer identity are decided by
+ * placeQrOrder, which never sees anything the browser claimed about them, and
+ * which refuses an order that does not cost that total.
  */
 
-const RATE_LIMIT_POLICY = { limit: 30, windowMs: 60_000 };
-const MAX_BODY_BYTES = 64 * 1024;
 /** How often the table session's running total is read again when another order changed it first. */
 const SESSION_STATS_ATTEMPTS = 3;
 
@@ -256,9 +249,11 @@ function createSupabaseQrOrderStore(supabase: SupabaseClient): QrOrderStore {
     },
 
     async findOrderItems(orderId) {
+      // Only what tells a saved order's lines from other ones: the prices are
+      // not compared, see sameItems.
       const { data, error } = await supabase
         .from("order_items")
-        .select("product_id, quantity, base_price, total_price")
+        .select("product_id, quantity")
         .eq("order_id", orderId);
 
       if (error) throw error;
@@ -344,44 +339,23 @@ function createSupabaseQrOrderStore(supabase: SupabaseClient): QrOrderStore {
 
 export async function POST(request: Request) {
   try {
-    const origin = request.headers.get("origin");
-    if (origin && origin !== new URL(request.url).origin) {
-      return errorResponse("Cross-site request rejected.", 403);
+    const admission = await admitQrOrderRequest(request, { store: getRateLimitStore() });
+    if (!admission.ok) {
+      return NextResponse.json(admission.refusal.body, {
+        status: admission.refusal.status,
+        headers: admission.refusal.headers,
+      });
     }
 
-    // With no address to count for there is no bucket to fill. One shared
-    // bucket for every such request would let anyone lock every customer out.
-    const clientIp = getClientIp(request);
-    if (clientIp) {
-      const rateLimit = checkRequestRateLimit(getRateLimitStore(), clientIp, RATE_LIMIT_POLICY);
-      if (!rateLimit.ok) {
-        return NextResponse.json(
-          { success: false, error: "Too many orders too quickly. Please try again shortly." },
-          { status: 429, headers: { "Retry-After": String(rateLimit.retryAfterSeconds) } },
-        );
-      }
-    }
-
-    const body = await readJsonBody(request, MAX_BODY_BYTES);
-    if (!body.ok) {
-      return errorResponse(
-        body.reason === "too_large" ? "Order is too large to process." : "Invalid QR order data.",
-        body.reason === "too_large" ? 413 : 400,
-      );
-    }
-
-    const parsed = parseQrOrderRequest(body.body);
-    if (!parsed.ok) return errorResponse(parsed.error, parsed.status);
-
-    const order = await placeQrOrder(createSupabaseQrOrderStore(createAdminClient()), parsed.value, {
+    const placed = await placeQrOrder(createSupabaseQrOrderStore(createAdminClient()), admission.value, {
       verifyCustomerToken: async (token) => (await verifySupabaseJwt(token, "customer"))?.sub ?? null,
     });
 
-    return NextResponse.json({ success: true, order });
+    return NextResponse.json(placedOrderBody(placed));
   } catch (error) {
     if (error instanceof QrOrderRejection) {
       if (error.cause) console.warn("QR order rejected:", error.cause);
-      return errorResponse(error.message, error.status);
+      return NextResponse.json(rejectionBody(error), { status: error.status });
     }
 
     if (error instanceof QrOrderNumberTakenError) {

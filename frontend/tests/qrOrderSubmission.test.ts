@@ -81,6 +81,21 @@ test("returns the saved order when it is sent again from its own table session w
   assert.deepEqual(deps.touched, []);
 });
 
+test("recognises the saved order when only a price changed since it was saved", async () => {
+  // Prices are the server's, read again on every request. The lines and their
+  // quantities are what the customer chose, so they are what makes it the
+  // same order.
+  const deps = dependencies({
+    findByOrderNumber: async () => saved(),
+    findOrderItems: async () => [{ ...espresso, base_price: 20000, total_price: 20000 }],
+  });
+
+  const result = await createQrOrderWithItems(deps, { ...sessionOrder, items: [espresso] });
+
+  assert.equal(result.id, "order-1");
+  assert.deepEqual(deps.touched, []);
+});
+
 test("refuses a used number when the saved order holds other items, even from its own table session", async () => {
   const withAnotherItem = dependencies({
     findByOrderNumber: async () => saved(),

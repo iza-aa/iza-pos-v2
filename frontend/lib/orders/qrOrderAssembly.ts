@@ -62,6 +62,8 @@ export type AssembleQrOrderInput = {
 export type AssembledQrOrder = {
   order: QrOrderInsert;
   items: QrOrderItemInsert[];
+  /** The order's totals, with the service charge the order row does not keep. */
+  totals: ReturnType<typeof calculateOrderFinancialTotals>;
 };
 
 export function assembleQrOrder(input: AssembleQrOrderInput): AssembledQrOrder {
@@ -110,5 +112,6 @@ export function assembleQrOrder(input: AssembleQrOrderInput): AssembledQrOrder {
       ...item,
       kitchen_status: input.kitchenStatusByProduct.get(item.product_id) ?? "pending",
     })),
+    totals,
   };
 }

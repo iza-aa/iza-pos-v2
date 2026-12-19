@@ -19,6 +19,7 @@ const DINE_IN: QrOrderRequestValue = {
     { product_id: "p-coffee", quantity: 2, variants: null },
     { product_id: "p-latte", quantity: 1, variants: [{ optionId: "o-large" }] },
   ],
+  expected_total: null,
 };
 
 const LARGE: QrOrderItemVariant = {
@@ -109,6 +110,8 @@ test("builds the order from priced lines, the verified table and the verified cu
       kitchen_status: "not_required",
     },
   ]);
+  // With the service charge, which the order row does not keep.
+  assert.deepEqual(result.totals, { subtotal: 73000, serviceCharge: 3650, tax: 7300, total: 83950 });
 });
 
 test("the customer id comes only from the verified token, never from the request", () => {

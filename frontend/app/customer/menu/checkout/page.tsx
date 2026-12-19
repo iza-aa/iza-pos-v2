@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { supabase } from "@/lib/config/supabaseClient";
 import { ArrowLeftIcon } from "@heroicons/react/24/outline";
 import QRISPayment from "@/app/components/customer/menu/checkout/QRISPayment";
 import CheckoutCartItem from "@/app/components/customer/menu/checkout/CheckoutCartItem";
@@ -20,8 +19,22 @@ import {
   getStoredCustomerAccount,
   refreshStoredCustomerToken,
 } from "@/lib/customer/customerAccount";
-import { changeCartQuantity } from "@/lib/customer/cartQuantity";
-import { QR_ORDER_LIMITS } from "@/lib/orders/qrOrderRequest";
+import {
+  customerTextProblem,
+  type CustomerTextProblem,
+  QR_ORDER_LIMITS,
+  readCustomerText,
+} from "@/lib/orders/qrOrderRequest";
+import {
+  afterOrderNumberTaken,
+  cartWithChangedQuantity,
+  cartWithServerPricing,
+  qrOrderShownTotals,
+  readQrOrderPricing,
+  type QrOrderCart,
+  type QrOrderCartLine,
+} from "@/lib/orders/qrOrderCart";
+import type { QrOrderPricingQuote } from "@/lib/orders/qrOrderService";
 import {
   calculateOrderFinancialTotals,
   defaultFinancialSettings,
@@ -29,21 +42,9 @@ import {
 import { recordOrderInventoryUsageWithBatches } from "@/lib/services/inventory/inventoryBatchService";
 import type { BookkeepingFinancialSettings } from "@/lib/services/bookkeeping/bookkeepingTypes";
 import { showError, showWarning } from "@/lib/services/errorHandling";
-import {
-  getKitchenStatusForPreparationStation,
-  getProductPreparationStation,
-  type PreparationStation,
-} from "@/lib/orders/stationRouting";
 
-interface CartItem {
-  id: string;
-  productId: string;
-  name: string;
-  price: number;
-  quantity: number;
-  image: string;
-  variants?: unknown[];
-}
+/** One line of the customer's cart, as the menu stores it. */
+type CartItem = QrOrderCartLine;
 
 interface StoredCartItem {
   id?: unknown;
@@ -59,62 +60,45 @@ interface CreatedOrder {
   id: string;
   order_number: string;
   pickup_code: string | null;
+  /** What the saved order costs. Left out when the server only identified an order that was sent again. */
+  subtotal?: number;
+  tax?: number;
+  total?: number;
 }
 
+/** What the page says about the order. The server reads these and nothing else. */
 interface QrOrderPayload {
   order_number: string;
   customer_name: string;
-  customer_id: string | null;
-  table_number: string | null;
-  table_id: null;
-  table_session_id: string | null;
-  order_source: "qr";
   order_type: "Dine in" | "Take Away";
   fulfillment_method: "table_service" | "counter_pickup";
-  status: "new";
-  subtotal: number;
-  tax: number;
-  discount: number;
-  total: number;
-  payment_method: "QRIS";
-  payment_status: "paid";
+  table_session_id: string | null;
   notes: string | null;
 }
 
 interface QrOrderItemPayload {
   product_id: string;
-  product_name: string;
   quantity: number;
-  base_price: number;
   variants: unknown[] | null;
-  total_price: number;
-  kitchen_status: KitchenStatus;
-}
-
-interface ProductCategory {
-  name: string | null;
-  preparation_station?: PreparationStation | string | null;
-}
-
-interface ProductLookupRow {
-  id: string;
-  category?: ProductCategory | ProductCategory[] | null;
-  categories?: ProductCategory | ProductCategory[] | null;
 }
 
 type OrderMode = "dine_in" | "takeaway";
-type KitchenStatus = "pending" | "not_required";
 
-/** A refusal from the order API, with the status and code it answered with. */
+/**
+ * A refusal from the order API, with the status and code it answered with, or
+ * one the page makes itself for text it refuses before the order is sent.
+ */
 class QrOrderRequestError extends Error {
   status: number;
   code: string | undefined;
+  pricing: QrOrderPricingQuote | undefined;
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(message: string, status: number, code?: string, pricing?: QrOrderPricingQuote) {
     super(message);
     this.name = "QrOrderRequestError";
     this.status = status;
     this.code = code;
+    this.pricing = pricing;
   }
 }
 
@@ -185,30 +169,21 @@ function createFallbackCustomerName(
   return "Guest Take Away";
 }
 
-function getCategoryRelation(
-  category: ProductCategory | ProductCategory[] | null | undefined,
-): ProductCategory | null {
-  if (Array.isArray(category)) {
-    return category[0] ?? null;
-  }
-
-  return category ?? null;
-}
-
-function getKitchenStatusForCartItem(
-  product: ProductLookupRow | undefined,
-): KitchenStatus {
-  const preparationStation = getProductPreparationStation({
-    categories: getCategoryRelation(product?.category ?? product?.categories),
-  });
-
-  return getKitchenStatusForPreparationStation(preparationStation);
+/** What the page tells the customer about a name or notes that stop the order. */
+function customerTextMessage(problem: CustomerTextProblem): string {
+  if (problem === "no name") return "Please enter your name for takeaway order";
+  if (problem === "too long") return "Your name or notes are too long. Please shorten them.";
+  return "Your name or notes contain a character that cannot be shown. Please type them again.";
 }
 
 export default function CustomerCheckoutPage() {
   const router = useRouter();
 
-  const [cart, setCart] = useState<CartItem[]>([]);
+  // The lines of the order, with the server's prices once it has said the
+  // order costs something else. Until then the totals the page works out are
+  // what the customer sees.
+  const [cartState, setCartState] = useState<QrOrderCart>({ items: [], pricing: null });
+  const cart = cartState.items;
   const [tableSession, setTableSession] = useState<CustomerTableSession | null>(null);
   const [customerName, setCustomerName] = useState("");
   const [notes, setNotes] = useState("");
@@ -219,6 +194,9 @@ export default function CustomerCheckoutPage() {
   // Read at once, before the page has rendered isSubmitting: a second press
   // of the payment confirmation must not send the order a second time.
   const submittingOrder = useRef(false);
+  // How many times in a row the server has said the pending order's number is
+  // taken. Two in a row is a number another order holds, which no retry gets past.
+  const numberTakenInARow = useRef(0);
   const [financialSettings, setFinancialSettings] =
     useState<BookkeepingFinancialSettings>(defaultFinancialSettings);
 
@@ -246,7 +224,7 @@ export default function CustomerCheckoutPage() {
       }
 
       setTableSession(validSession);
-      setCart(storedCart);
+      setCartState({ items: storedCart, pricing: null });
 
       if (savedName || account?.name) {
         setCustomerName(savedName ?? account?.name ?? "");
@@ -290,22 +268,17 @@ export default function CustomerCheckoutPage() {
   }, []);
 
   const updateQuantity = (itemId: string, change: number) => {
-    // A bundle line moves by whole sets, so the bundle price keeps applying.
-    const updatedCart = changeCartQuantity(
-      cart,
-      itemId,
-      change > 0 ? 1 : -1,
-      QR_ORDER_LIMITS.maxLineQuantity,
-    );
+    const updated = cartWithChangedQuantity(cartState, itemId, change > 0 ? 1 : -1);
 
-    if (updatedCart === cart) {
+    // A bundle line moves by whole sets, and a line at its limit stays there.
+    if (updated === cartState) {
       return;
     }
 
-    setCart(updatedCart);
+    setCartState(updated);
 
-    if (updatedCart.length > 0) {
-      localStorage.setItem("customer_cart", JSON.stringify(updatedCart));
+    if (updated.items.length > 0) {
+      localStorage.setItem("customer_cart", JSON.stringify(updated.items));
     } else {
       localStorage.removeItem("customer_cart");
       router.replace("/customer/menu");
@@ -324,79 +297,50 @@ export default function CustomerCheckoutPage() {
     [cart, financialSettings, fulfillmentMethod, isDineIn],
   );
 
+  // What the customer is shown and what the order has to cost: the server's
+  // totals once it has given them, the page's own before that.
+  const shownTotals = useMemo(() => qrOrderShownTotals(cartState, financialTotals), [cartState, financialTotals]);
+
+  const applyServerPricing = (pricing: QrOrderPricingQuote) => {
+    // The lines come back in the order they were sent, so each one updates its
+    // own line, here and in the cart the menu keeps.
+    const updated = cartWithServerPricing(cartState, pricing);
+
+    setCartState(updated);
+    localStorage.setItem("customer_cart", JSON.stringify(updated.items));
+  };
+
   const canSubmit = useMemo(() => {
     if (isSubmitting || cart.length === 0) {
       return false;
     }
 
-    if (isTakeaway && !customerName.trim()) {
+    // The button waits only for a takeaway order's name. A name or notes the
+    // server would refuse leave it on, so that the customer is told what is
+    // wrong instead of meeting a button that stays off without a word.
+    if (customerTextProblem(customerName, notes, isTakeaway) === "no name") {
       return false;
     }
 
     return true;
-  }, [cart.length, customerName, isSubmitting, isTakeaway]);
+  }, [cart.length, customerName, isSubmitting, isTakeaway, notes]);
 
-  const fetchProductLookup = async (productIds: string[]): Promise<ProductLookupRow[]> => {
-    const { data, error } = await supabase
-      .from("products")
-      .select("id, category:categories(name, preparation_station)")
-      .in("id", productIds);
-
-    if (error) {
-      console.warn("Product lookup failed. Falling back to kitchen routing.", error);
-      return [];
-    }
-
-    return (data ?? []) as ProductLookupRow[];
-  };
-
-  const createOrderPayload = (
-    orderNumber: string,
-    cleanCustomerName: string,
-    totals: {
-      subtotal: number;
-      serviceCharge: number;
-      tax: number;
-      total: number;
-    },
-  ): QrOrderPayload => {
-    const account = getStoredCustomerAccount();
-    const baseOrderPayload: QrOrderPayload = {
-      order_number: orderNumber,
-      customer_name: cleanCustomerName,
-      customer_id: account?.id ?? null,
-      table_number: tableSession?.table_number ?? null,
-
-      /*
-       * Penting:
-       * Jangan kirim table_id dari checkout QR.
-       * Di database kamu ada trigger/function yang kemungkinan membuat table_session
-       * ketika orders.table_id terisi. Karena active session sudah dibuat saat scan QR,
-       * trigger itu bisa bentrok dengan unique constraint:
-       * table_sessions_one_active_per_table_idx.
-       *
-       * table_session_id tetap disimpan supaya order masih terhubung ke sesi meja.
-       */
-      table_id: null,
-      table_session_id: tableSession?.session_id ?? null,
-
-      order_source: "qr",
-      order_type: isDineIn ? "Dine in" : "Take Away",
-      fulfillment_method: fulfillmentMethod,
-      status: "new",
-      subtotal: totals.subtotal,
-      tax: totals.tax,
-      discount: 0,
-      total: totals.total,
-      payment_method: "QRIS",
-      // Order is only created once the customer confirms payment (see
-      // handlePaymentConfirmed), so it's always already paid by this point.
-      payment_status: "paid",
-      notes: notes.trim() || null,
-    };
-
-    return baseOrderPayload;
-  };
+  /*
+   * Only what the server reads. It decides the rest itself: the signed-in
+   * customer from the token below, the table from the QR token, the kitchen
+   * routing from the catalog. table_id is never sent: a database trigger
+   * opens a table session whenever it is set, and the session the customer
+   * scanned already exists (table_sessions_one_active_per_table_idx).
+   */
+  const createOrderPayload = (orderNumber: string, cleanCustomerName: string): QrOrderPayload => ({
+    order_number: orderNumber,
+    customer_name: cleanCustomerName,
+    order_type: isDineIn ? "Dine in" : "Take Away",
+    fulfillment_method: fulfillmentMethod,
+    table_session_id: tableSession?.session_id ?? null,
+    // Read as the server reads it: notes that show nothing are none.
+    notes: readCustomerText(notes, QR_ORDER_LIMITS.maxNotesLength, true).text,
+  });
 
   const submitOrderWithItems = async (
     order: QrOrderPayload,
@@ -406,14 +350,14 @@ export default function CustomerCheckoutPage() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       /*
-       * The server prices the order from the catalog and ignores the totals
-       * and ids in `order`. What it needs from the browser is proof: the QR
-       * token of the table for a dine-in order, and the signed customer token
-       * when the customer is logged in.
+       * The server prices the order from its catalog. expected_total is the
+       * total the customer saw on the QRIS screen: the server refuses the
+       * order when it does not cost that, and says what it costs instead.
        */
       body: JSON.stringify({
         order,
         items,
+        expected_total: shownTotals.total,
         table_token: isDineIn ? getStoredCustomerTableToken() : null,
         customer_token: getStoredCustomerAccount()?.supabase_token ?? null,
       }),
@@ -422,6 +366,7 @@ export default function CustomerCheckoutPage() {
       success?: boolean;
       error?: string;
       code?: string;
+      pricing?: unknown;
       order?: CreatedOrder;
     };
 
@@ -430,6 +375,7 @@ export default function CustomerCheckoutPage() {
         result.error || "Failed to create QR order.",
         response.status,
         result.code,
+        readQrOrderPricing(result.pricing),
       );
     }
 
@@ -442,21 +388,17 @@ export default function CustomerCheckoutPage() {
       return;
     }
 
-    if (isTakeaway && !customerName.trim()) {
-      showError("Please enter your name for takeaway order");
+    // Everything the order API refuses is caught here, before the customer pays.
+    const textProblem = customerTextProblem(customerName, notes, isTakeaway);
+    if (textProblem) {
+      showError(customerTextMessage(textProblem));
       return;
     }
 
-    // Everything the order API refuses is caught here, before the customer pays.
     if (cart.length > QR_ORDER_LIMITS.maxItems) {
       showError(
         `Your cart has too many lines (at most ${QR_ORDER_LIMITS.maxItems}). Please remove some items.`,
       );
-      return;
-    }
-
-    if (customerName.trim().length > 120 || notes.trim().length > 1000) {
-      showError("Your name or notes are too long. Please shorten them.");
       return;
     }
 
@@ -483,6 +425,7 @@ export default function CustomerCheckoutPage() {
     const orderNumberPrefix = isDineIn ? "QR" : "TA";
     const orderNumber = `${orderNumberPrefix}-${Date.now()}`;
 
+    numberTakenInARow.current = 0;
     setPendingOrderNumber(orderNumber);
     setShowQRISPayment(true);
   };
@@ -493,6 +436,16 @@ export default function CustomerCheckoutPage() {
     setIsSubmitting(true);
 
     try {
+      /*
+       * The fields stay editable until the QRIS screen opens, so the name or
+       * the notes can have changed since placeOrder read them. They are read
+       * once more, and the order does not go out with text the server refuses.
+       */
+      const textProblem = customerTextProblem(customerName, notes, isTakeaway);
+      if (textProblem) {
+        throw new QrOrderRequestError(customerTextMessage(textProblem), 400, "customer_text");
+      }
+
       /*
        * The customer can sit on the QRIS screen for minutes, so a sign-in
        * renewed before the payment can run out again. The order is paid for
@@ -505,42 +458,35 @@ export default function CustomerCheckoutPage() {
         );
       }
 
-      const cleanCustomerName =
-        customerName.trim() || createFallbackCustomerName(orderMode, tableSession);
+      // Read as the server reads it: a name that shows nothing is no name, and
+      // the order carries a made-up one.
+      const typedName = readCustomerText(customerName, QR_ORDER_LIMITS.maxNameLength, false).text;
+      const cleanCustomerName = typedName || createFallbackCustomerName(orderMode, tableSession);
 
-      const productIds = cart.map((item) => item.productId);
-      const productLookup = await fetchProductLookup(productIds);
+      // What the customer chose, and nothing the server decides for itself.
+      const orderItems: QrOrderItemPayload[] = cart.map((item) => ({
+        product_id: item.productId,
+        quantity: item.quantity,
+        variants: item.variants ?? null,
+      }));
 
-      const orderItems: QrOrderItemPayload[] = cart.map((item) => {
-        const product = productLookup.find((productItem) => productItem.id === item.productId);
-        const kitchenStatus = getKitchenStatusForCartItem(product);
+      let createdOrder: CreatedOrder;
 
-        return {
-          product_id: item.productId,
-          product_name: item.name,
-          quantity: item.quantity,
-          base_price: item.price,
-          variants: item.variants ?? null,
-          total_price: item.price * item.quantity,
-          kitchen_status: kitchenStatus,
-        };
-      });
+      try {
+        createdOrder = await submitOrderWithItems(
+          createOrderPayload(pendingOrderNumber, cleanCustomerName),
+          orderItems,
+        );
+      } catch (error) {
+        // Nothing was saved. By the time the order arrived it did not cost
+        // what the QRIS screen showed, so the server's prices replace the
+        // page's and the customer sees the new total before paying again.
+        if (error instanceof QrOrderRequestError && error.code === "total_changed" && error.pricing) {
+          applyServerPricing(error.pricing);
+        }
 
-      const submitOrder = (orderNumber: string): Promise<CreatedOrder> =>
-        submitOrderWithItems(createOrderPayload(orderNumber, cleanCustomerName, financialTotals), orderItems);
-
-      // The order number is made here, so two orders can rarely ask for the
-      // same one. The API answers with a code, and the order is sent again
-      // under a fresh number.
-      const createdOrder = await submitOrder(pendingOrderNumber).catch(
-        async (error: unknown) => {
-          if (!(error instanceof QrOrderRequestError) || error.code !== "order_number_taken") {
-            throw error;
-          }
-
-          return submitOrder(`${pendingOrderNumber.split("-")[0]}-${Date.now()}`);
-        },
-      );
+        throw error;
+      }
 
       broadcastNewOrder(createdOrder.id);
 
@@ -561,7 +507,7 @@ export default function CustomerCheckoutPage() {
             variants: (item.variants || []).map(normalizeVariantForInventoryUsage),
           })),
           performedBy: null,
-          performedByName: customerName.trim() || "Customer QR",
+          performedByName: typedName || "Customer QR",
         });
 
         if (!inventoryUsageResult.batchEnabled) {
@@ -571,8 +517,8 @@ export default function CustomerCheckoutPage() {
         console.warn("Failed to record inventory usage for QR order:", inventoryError);
       }
 
-      if (customerName.trim()) {
-        localStorage.setItem("customer_name", customerName.trim());
+      if (typedName) {
+        localStorage.setItem("customer_name", typedName);
       }
 
       localStorage.setItem("current_order_id", createdOrder.id);
@@ -593,14 +539,50 @@ export default function CustomerCheckoutPage() {
 
       router.push("/customer/track");
     } catch (error) {
-      console.error("Payment confirmation error:", JSON.stringify(error, null, 2), error);
+      const textRefused =
+        error instanceof QrOrderRequestError && error.code === "customer_text" ? error : null;
+
+      // A refusal the page made itself for the name or the notes is not a
+      // failure of the payment, so it is not logged as one.
+      if (!textRefused) {
+        console.error("Payment confirmation error:", JSON.stringify(error, null, 2), error);
+      }
+
       // A refusal says what to do (scan again, an item changed). Only a failure
       // of the server or the network gets the generic message.
-      showError(
-        error instanceof QrOrderRequestError && error.status < 500
-          ? error.message
-          : "Failed to confirm payment. Please try again.",
-      );
+      if (error instanceof QrOrderRequestError && error.code === "total_changed") {
+        numberTakenInARow.current = 0;
+        // The customer has to look at the order again before paying, so the
+        // QRIS screen closes on the page that now shows the new prices.
+        showWarning(error.message);
+        setShowQRISPayment(false);
+      } else if (textRefused) {
+        numberTakenInARow.current = 0;
+        // Nothing was saved. The name or the notes have to be changed first,
+        // so the QRIS screen closes on the page where the customer changes them.
+        showError(textRefused.message);
+        setShowQRISPayment(false);
+      } else if (error instanceof QrOrderRequestError && error.code === "order_number_taken") {
+        numberTakenInARow.current += 1;
+
+        if (afterOrderNumberTaken(numberTakenInARow.current) === "start again") {
+          // The number belongs to another order, so this payment can never be
+          // saved under it. Nothing was saved; the payment button makes a new
+          // number.
+          numberTakenInARow.current = 0;
+          showWarning("This order was not saved. Please press \"Proceed to Payment\" again.");
+          setShowQRISPayment(false);
+        } else {
+          showError(error.message);
+        }
+      } else {
+        numberTakenInARow.current = 0;
+        showError(
+          error instanceof QrOrderRequestError && error.status < 500
+            ? error.message
+            : "Failed to confirm payment. Please try again.",
+        );
+      }
       setIsSubmitting(false);
       // After a saved order the page only navigates away, so the guard stays
       // on: there is nothing left to submit.
@@ -655,7 +637,7 @@ export default function CustomerCheckoutPage() {
           <input
             type="text"
             value={customerName}
-            maxLength={120}
+            maxLength={QR_ORDER_LIMITS.maxNameLength}
             onChange={(event) => setCustomerName(event.target.value)}
             placeholder={isTakeaway ? "Required for pickup" : "Optional"}
             className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-gray-900 focus:border-transparent"
@@ -682,7 +664,7 @@ export default function CustomerCheckoutPage() {
           </label>
           <textarea
             value={notes}
-            maxLength={1000}
+            maxLength={QR_ORDER_LIMITS.maxNotesLength}
             onChange={(event) => setNotes(event.target.value)}
             placeholder="Any special requests?"
             rows={3}
@@ -691,11 +673,11 @@ export default function CustomerCheckoutPage() {
         </div>
 
         <OrderSummary
-          subtotal={financialTotals.subtotal}
-          serviceCharge={financialTotals.serviceCharge}
-          tax={financialTotals.tax}
+          subtotal={shownTotals.subtotal}
+          serviceCharge={shownTotals.serviceCharge}
+          tax={shownTotals.tax}
           taxLabel={financialSettings.taxLabel}
-          total={financialTotals.total}
+          total={shownTotals.total}
         />
       </div>
 
@@ -713,7 +695,7 @@ export default function CustomerCheckoutPage() {
       {showQRISPayment && (
         <QRISPayment
           orderNumber={pendingOrderNumber}
-          totalAmount={financialTotals.total}
+          totalAmount={shownTotals.total}
           onPaymentConfirmed={handlePaymentConfirmed}
           onCancel={() => setShowQRISPayment(false)}
         />
