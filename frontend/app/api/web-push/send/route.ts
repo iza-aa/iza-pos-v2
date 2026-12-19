@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import webPush from 'web-push';
+import webPush, { WebPushError } from 'web-push';
 
 export const runtime = 'nodejs';
 
@@ -74,13 +74,13 @@ export async function POST(req: NextRequest) {
       try {
         await webPush.sendNotification(pushSubscription, payload);
         console.log(`[push-send] Sent to role=${sub.role} endpoint=${sub.endpoint.slice(0, 60)}...`);
-      } catch (err: any) {
+      } catch (err) {
         // Handle cleanup for invalid endpoints
-        if (err.statusCode === 404 || err.statusCode === 410) {
+        if (err instanceof WebPushError && (err.statusCode === 404 || err.statusCode === 410)) {
           console.log(`[push-send] Expired subscription for endpoint: ${sub.endpoint.slice(0, 60)}. Deleting...`);
           await supabaseAdmin.from('push_subscriptions').delete().eq('id', sub.id);
         } else {
-          console.error(`[push-send] Failed to send to endpoint ${sub.endpoint.slice(0, 60)}:`, err.statusCode, err.message);
+          console.error(`[push-send] Failed to send to endpoint ${sub.endpoint.slice(0, 60)}:`, err instanceof WebPushError ? err.statusCode : undefined, err instanceof Error ? err.message : String(err));
         }
       }
     });

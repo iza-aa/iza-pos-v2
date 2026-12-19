@@ -47,7 +47,7 @@ const sanitizeSegment = (value: FormDataEntryValue | null) => {
     .slice(0, 80);
 };
 
-const ensureInvoiceBucket = async (supabaseAdmin: ReturnType<typeof createClient>) => {
+const ensureInvoiceBucket = async (supabaseAdmin: ReturnType<typeof getSupabaseAdmin>) => {
   const { data: existingBucket, error: getBucketError } = await supabaseAdmin.storage.getBucket(INVOICE_BUCKET);
 
   if (existingBucket) {
@@ -109,7 +109,7 @@ export async function POST(request: NextRequest) {
     }
 
     const supabaseAdmin = getSupabaseAdmin();
-    await ensureInvoiceBucket(supabaseAdmin as any);
+    await ensureInvoiceBucket(supabaseAdmin);
 
     const buffer = Buffer.from(await file.arrayBuffer());
     const filePath = `inventory/${itemId}/${Date.now()}-${sanitizeFileName(file.name)}`;

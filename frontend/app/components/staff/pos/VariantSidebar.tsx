@@ -189,11 +189,11 @@ export default function VariantSidebar({ isOpen, onClose, item, onAddToOrder, is
 		onClose();
 	};
 
-	if (!isOpen) return null;
-
 	// Touch handling for swipe down gesture
 	const [touchStart, setTouchStart] = useState(0);
 	const [touchEnd, setTouchEnd] = useState(0);
+
+	if (!isOpen) return null;
 
 	const handleTouchStart = (e: React.TouchEvent) => {
 		setTouchStart(e.targetTouches[0].clientY);
