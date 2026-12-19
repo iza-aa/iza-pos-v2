@@ -10,7 +10,13 @@ import { isTableQrValue } from "../customer/tableQr.js";
  * the total the customer saw, which the order then has to cost.
  */
 
-export const QR_ORDER_LIMITS = { maxItems: 30, maxLineQuantity: 50, maxVariantsPerLine: 20 } as const;
+export const QR_ORDER_LIMITS = {
+  maxItems: 30,
+  maxLineQuantity: 50,
+  maxVariantsPerLine: 20,
+  maxNameLength: 120,
+  maxNotesLength: 1000,
+} as const;
 
 const ORDER_NUMBER_PATTERN = /^(QR|TA)-\d{10,13}$/;
 const SESSION_ID_PATTERN =
@@ -86,23 +92,58 @@ const NOTHING_TO_SEE = /[\p{Cf}\p{M}\u115F\u1160\u2800\u3164\uFFA0]/gu;
 /** Whether nothing of a text can be seen. */
 const showsNothing = (text: string): boolean => text.replace(NOTHING_TO_SEE, "").trim().length === 0;
 
+export type CustomerTextResult = {
+  /** The text composed and trimmed, or null when nothing of it can be seen. */
+  text: string | null;
+  /** Why the server refuses the order because of this text; null when it does not. */
+  refused: "cannot be shown" | "too long" | null;
+};
+
 /**
- * The text a customer typed, as one text: composed, so that the same
- * characters typed on different keyboards are one string, and never with a
- * character that changes how the rest of it shows. Null when it is not text,
- * shows nothing, is too long, or cannot be shown as it was typed.
+ * A customer's text as an order carries it, read one way on both sides: the
+ * page reads the name and the notes before the customer pays, and the server
+ * reads them when the order arrives. A text that shows nothing is empty,
+ * whatever it is made of: a name is then missing, notes are none.
+ */
+export function readCustomerText(value: string, maxLength: number, lineBreaks: boolean): CustomerTextResult {
+  const composed = value.normalize("NFC");
+  const trimmed = composed.trim();
+
+  if (showsNothing(trimmed)) return { text: null, refused: null };
+
+  const control = lineBreaks ? CONTROL_CHARACTER_EXCEPT_LINE_BREAKS : CONTROL_CHARACTER;
+  if (FORMAT_CHARACTER.test(composed.replace(JOINER, "")) || control.test(composed)) {
+    return { text: null, refused: "cannot be shown" };
+  }
+
+  return trimmed.length <= maxLength ? { text: trimmed, refused: null } : { text: null, refused: "too long" };
+}
+
+/**
+ * The text a customer typed, or null when the order is refused because of it:
+ * it is not text, shows nothing, is too long, or cannot be shown as it was typed.
  */
 function customerText(value: unknown, maxLength: number, lineBreaks: boolean): string | null {
   if (typeof value !== "string") return null;
 
-  const composed = value.normalize("NFC");
-  const control = lineBreaks ? CONTROL_CHARACTER_EXCEPT_LINE_BREAKS : CONTROL_CHARACTER;
-  if (FORMAT_CHARACTER.test(composed.replace(JOINER, "")) || control.test(composed)) return null;
+  const result = readCustomerText(value, maxLength, lineBreaks);
+  return result.refused === null ? result.text : null;
+}
 
-  // Joiners and combining marks are legal here, so a text is blank when
-  // nothing of it can be seen, not only when it is empty.
-  const trimmed = composed.trim();
-  return !showsNothing(trimmed) && trimmed.length <= maxLength ? trimmed : null;
+/**
+ * What stops the order before the customer pays because of its name or its
+ * notes, so that the server never refuses the order after the payment: a
+ * takeaway order without a name, or a text the server refuses. Null when
+ * nothing does. At a table an order without a name carries a made-up one.
+ */
+export function customerTextProblem(name: string, notes: string, needsName: boolean) {
+  const typedName = readCustomerText(name, QR_ORDER_LIMITS.maxNameLength, false);
+  const typedNotes = readCustomerText(notes, QR_ORDER_LIMITS.maxNotesLength, true);
+
+  if (typedName.refused === "too long" || typedNotes.refused === "too long") return "too long";
+  if (typedName.refused !== null || typedNotes.refused !== null) return "cannot be shown";
+  if (needsName && typedName.text === null) return "no name";
+  return null;
 }
 
 /** Reads a field from the top level of the body or, for older pages, from the order object. */
@@ -150,7 +191,7 @@ export function parseQrOrderRequest(body: unknown): QrOrderRequestResult {
   if (!isRecord(order)) return INVALID_ORDER;
 
   const orderNumber = trimmedString(order.order_number, 32);
-  const customerName = customerText(order.customer_name, 120, false);
+  const customerName = customerText(order.customer_name, QR_ORDER_LIMITS.maxNameLength, false);
   const orderType = order.order_type;
   const fulfillmentMethod = order.fulfillment_method;
   const items = parseItems(body.items);
@@ -168,11 +209,12 @@ export function parseQrOrderRequest(body: unknown): QrOrderRequestResult {
   let notes: string | null = null;
 
   if (typeof order.notes === "string") {
-    notes = customerText(order.notes, 1000, true);
+    const typedNotes = readCustomerText(order.notes, QR_ORDER_LIMITS.maxNotesLength, true);
 
-    // Notes that are too long, or that cannot be shown as typed, are refused;
-    // notes that show nothing are none.
-    if (!notes && !showsNothing(order.notes)) return INVALID_ORDER;
+    // Notes that show nothing are none. Others are refused when they cannot be
+    // shown as typed or are too long.
+    if (typedNotes.refused !== null) return INVALID_ORDER;
+    notes = typedNotes.text;
   } else if (order.notes !== undefined && order.notes !== null) {
     return INVALID_ORDER;
   }

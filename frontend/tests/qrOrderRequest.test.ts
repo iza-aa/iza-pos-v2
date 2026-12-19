@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parseQrOrderRequest } from "../lib/orders/qrOrderRequest.ts";
+import { customerTextProblem, parseQrOrderRequest, readCustomerText } from "../lib/orders/qrOrderRequest.ts";
 
 const TABLE_TOKEN = "qr_9c4b6f2af7424cae8ce44c6a3554c81d";
 const SESSION_ID = "5b0d8f2e-6b1f-4a3e-9c2d-7f1e0d9c8b7a";
@@ -213,6 +213,76 @@ test("keeps a name typed as a letter and its accent as the composed letter", () 
   assert.equal(result.ok, true);
   if (!result.ok) return;
   assert.equal(result.value.customer_name, "Bud\u00ED");
+});
+
+test("reads a customer's text the way the order carries it", () => {
+  // The page reads the name and the notes before the customer pays, with the
+  // same reading as the server, so that nothing is refused after payment.
+  assert.deepEqual(readCustomerText("  Budi  ", 120, false), { text: "Budi", refused: null });
+  assert.deepEqual(readCustomerText("Budi\u0301", 120, false), { text: "Bud\u00ED", refused: null });
+  assert.deepEqual(readCustomerText("\u200CBudi\u200D", 120, false), { text: "\u200CBudi\u200D", refused: null });
+  assert.deepEqual(readCustomerText("less sugar\nno ice", 1000, true), { text: "less sugar\nno ice", refused: null });
+});
+
+test("reads a text that shows nothing as empty, whatever it is made of", () => {
+  // Nothing can be misread in a text that shows nothing, so it is not refused:
+  // a name is missing, notes are none.
+  for (const text of ["", "   ", " \n\t ", "\u200D", " \u200B ", "\u0301", "\u3164", " \u202E "]) {
+    assert.deepEqual(readCustomerText(text, 120, false), { text: null, refused: null }, JSON.stringify(text));
+  }
+});
+
+test("names the two reasons the server refuses a name or notes", () => {
+  assert.deepEqual(readCustomerText("Bu\u200Bdi", 120, false), { text: null, refused: "cannot be shown" });
+  assert.deepEqual(readCustomerText("Budi\tSantoso", 120, false), { text: null, refused: "cannot be shown" });
+  assert.deepEqual(readCustomerText("no \u2066ice", 1000, true), { text: null, refused: "cannot be shown" });
+  assert.deepEqual(readCustomerText("x".repeat(121), 120, false), { text: null, refused: "too long" });
+  assert.deepEqual(readCustomerText("x".repeat(120), 120, false), { text: "x".repeat(120), refused: null });
+  assert.deepEqual(readCustomerText("x".repeat(1001), 1000, true), { text: null, refused: "too long" });
+});
+
+test("stops before payment exactly what the server refuses because of the name or the notes", () => {
+  const takeaway = (customer_name: string, notes: string) =>
+    parseQrOrderRequest({
+      order: {
+        order_number: "TA-1734600000000",
+        customer_name,
+        order_type: "Take Away",
+        fulfillment_method: "counter_pickup",
+        notes,
+      },
+      items: [{ product_id: "p-coffee", quantity: 1 }],
+    });
+
+  const cases: Array<[string, string]> = [
+    ["Budi", "less sugar"],
+    ["Budi", ""],
+    ["Budi", " \u200B "],
+    ["Budi \u200C\u200D", "no \u2066ice"],
+    ["Bu\u200Bdi", ""],
+    ["Budi", "no \u00ADice"],
+    ["", ""],
+    [" \u200D ", ""],
+    ["x".repeat(120), "x".repeat(1000)],
+    ["x".repeat(121), ""],
+    ["Budi", "x".repeat(1001)],
+  ];
+
+  for (const [customer_name, notes] of cases) {
+    const sent = JSON.stringify([customer_name, notes]);
+
+    assert.equal(customerTextProblem(customer_name, notes, true) === null, takeaway(customer_name, notes).ok, sent);
+  }
+
+  // Each reason, and what an order without a visible name gets.
+  assert.equal(customerTextProblem("", "", true), "no name");
+  assert.equal(customerTextProblem(" \u200D ", "", true), "no name");
+  assert.equal(customerTextProblem("Bu\u200Bdi", "", false), "cannot be shown");
+  assert.equal(customerTextProblem("Budi", "no \u2066ice", false), "cannot be shown");
+  assert.equal(customerTextProblem("x".repeat(121), "", false), "too long");
+  assert.equal(customerTextProblem("Budi", "x".repeat(1001), false), "too long");
+  // At a table the order carries a made-up name instead.
+  assert.equal(customerTextProblem(" \u200D ", " \u200B ", false), null);
 });
 
 test("rejects an order number whose prefix does not match the order type", () => {

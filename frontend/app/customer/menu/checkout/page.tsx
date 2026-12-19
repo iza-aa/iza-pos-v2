@@ -19,7 +19,7 @@ import {
   getStoredCustomerAccount,
   refreshStoredCustomerToken,
 } from "@/lib/customer/customerAccount";
-import { QR_ORDER_LIMITS } from "@/lib/orders/qrOrderRequest";
+import { customerTextProblem, QR_ORDER_LIMITS, readCustomerText } from "@/lib/orders/qrOrderRequest";
 import {
   afterOrderNumberTaken,
   cartWithChangedQuantity,
@@ -300,7 +300,9 @@ export default function CustomerCheckoutPage() {
       return false;
     }
 
-    if (isTakeaway && !customerName.trim()) {
+    // A name made only of characters that show nothing is no name: the field
+    // looks empty to the customer, and the server reads it as empty.
+    if (isTakeaway && readCustomerText(customerName, QR_ORDER_LIMITS.maxNameLength, false).text === null) {
       return false;
     }
 
@@ -320,7 +322,8 @@ export default function CustomerCheckoutPage() {
     order_type: isDineIn ? "Dine in" : "Take Away",
     fulfillment_method: fulfillmentMethod,
     table_session_id: tableSession?.session_id ?? null,
-    notes: notes.trim() || null,
+    // Read as the server reads it: notes that show nothing are none.
+    notes: readCustomerText(notes, QR_ORDER_LIMITS.maxNotesLength, true).text,
   });
 
   const submitOrderWithItems = async (
@@ -369,21 +372,25 @@ export default function CustomerCheckoutPage() {
       return;
     }
 
-    if (isTakeaway && !customerName.trim()) {
+    // Everything the order API refuses is caught here, before the customer pays.
+    const textProblem = customerTextProblem(customerName, notes, isTakeaway);
+    if (textProblem === "no name") {
       showError("Please enter your name for takeaway order");
       return;
     }
+    if (textProblem === "too long") {
+      showError("Your name or notes are too long. Please shorten them.");
+      return;
+    }
+    if (textProblem) {
+      showError("Your name or notes contain a character that cannot be shown. Please type them again.");
+      return;
+    }
 
-    // Everything the order API refuses is caught here, before the customer pays.
     if (cart.length > QR_ORDER_LIMITS.maxItems) {
       showError(
         `Your cart has too many lines (at most ${QR_ORDER_LIMITS.maxItems}). Please remove some items.`,
       );
-      return;
-    }
-
-    if (customerName.trim().length > 120 || notes.trim().length > 1000) {
-      showError("Your name or notes are too long. Please shorten them.");
       return;
     }
 
@@ -433,8 +440,10 @@ export default function CustomerCheckoutPage() {
         );
       }
 
-      const cleanCustomerName =
-        customerName.trim() || createFallbackCustomerName(orderMode, tableSession);
+      // Read as the server reads it: a name that shows nothing is no name, and
+      // the order carries a made-up one.
+      const typedName = readCustomerText(customerName, QR_ORDER_LIMITS.maxNameLength, false).text;
+      const cleanCustomerName = typedName || createFallbackCustomerName(orderMode, tableSession);
 
       // What the customer chose, and nothing the server decides for itself.
       const orderItems: QrOrderItemPayload[] = cart.map((item) => ({
@@ -480,7 +489,7 @@ export default function CustomerCheckoutPage() {
             variants: (item.variants || []).map(normalizeVariantForInventoryUsage),
           })),
           performedBy: null,
-          performedByName: customerName.trim() || "Customer QR",
+          performedByName: typedName || "Customer QR",
         });
 
         if (!inventoryUsageResult.batchEnabled) {
@@ -490,8 +499,8 @@ export default function CustomerCheckoutPage() {
         console.warn("Failed to record inventory usage for QR order:", inventoryError);
       }
 
-      if (customerName.trim()) {
-        localStorage.setItem("customer_name", customerName.trim());
+      if (typedName) {
+        localStorage.setItem("customer_name", typedName);
       }
 
       localStorage.setItem("current_order_id", createdOrder.id);
