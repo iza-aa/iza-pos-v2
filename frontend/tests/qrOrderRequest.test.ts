@@ -290,6 +290,9 @@ test("stops before payment exactly what the server refuses because of the name o
   assert.equal(customerTextProblem("Bu\u200Bdi", "", true), "cannot be shown");
   assert.equal(customerTextProblem("x".repeat(121), "", true), "too long");
   assert.equal(customerTextProblem("", "no \u2066ice", true), "cannot be shown");
+  // A text that is too long is named first, whichever of the two it is.
+  assert.equal(customerTextProblem("Bu\u200Bdi", "x".repeat(1001), true), "too long");
+  assert.equal(customerTextProblem("x".repeat(121), "no \u2066ice", true), "too long");
 });
 
 test("rejects an order number whose prefix does not match the order type", () => {

@@ -84,7 +84,10 @@ interface QrOrderItemPayload {
 
 type OrderMode = "dine_in" | "takeaway";
 
-/** A refusal from the order API, with the status and code it answered with. */
+/**
+ * A refusal from the order API, with the status and code it answered with, or
+ * one the page makes itself for text it refuses before the order is sent.
+ */
 class QrOrderRequestError extends Error {
   status: number;
   code: string | undefined;
@@ -536,7 +539,15 @@ export default function CustomerCheckoutPage() {
 
       router.push("/customer/track");
     } catch (error) {
-      console.error("Payment confirmation error:", JSON.stringify(error, null, 2), error);
+      const textRefused =
+        error instanceof QrOrderRequestError && error.code === "customer_text" ? error : null;
+
+      // A refusal the page made itself for the name or the notes is not a
+      // failure of the payment, so it is not logged as one.
+      if (!textRefused) {
+        console.error("Payment confirmation error:", JSON.stringify(error, null, 2), error);
+      }
+
       // A refusal says what to do (scan again, an item changed). Only a failure
       // of the server or the network gets the generic message.
       if (error instanceof QrOrderRequestError && error.code === "total_changed") {
@@ -545,11 +556,11 @@ export default function CustomerCheckoutPage() {
         // QRIS screen closes on the page that now shows the new prices.
         showWarning(error.message);
         setShowQRISPayment(false);
-      } else if (error instanceof QrOrderRequestError && error.code === "customer_text") {
+      } else if (textRefused) {
         numberTakenInARow.current = 0;
         // Nothing was saved. The name or the notes have to be changed first,
         // so the QRIS screen closes on the page where the customer changes them.
-        showError(error.message);
+        showError(textRefused.message);
         setShowQRISPayment(false);
       } else if (error instanceof QrOrderRequestError && error.code === "order_number_taken") {
         numberTakenInARow.current += 1;
