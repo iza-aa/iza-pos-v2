@@ -149,8 +149,8 @@ test("keeps one store behind the brake", () => {
 
   assert.equal(getCustomerAuthRateLimitStore(), store);
   // The store is on globalThis rather than at module level because a hot
-  // reload evaluates the module again, and no other bundler or runtime
-  // promises to share the copies the routes carry.
+  // reload of this module evaluates it again, and no other bundler or
+  // runtime promises to share the copies the routes carry.
   assert.equal((globalThis as { customerAuthRateLimitStore?: unknown }).customerAuthRateLimitStore, store);
 });
 

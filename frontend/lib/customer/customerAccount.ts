@@ -223,7 +223,7 @@ export type RenewalStage = "before the order" | "after the payment";
 type RenewalProblemMessages = Record<
   RenewalStage,
   {
-    /** `secondsToWait` is how long the account routes said to wait. */
+    /** How long the renewal was told to wait; the brake's window when nothing was named. */
     turnedAway: (secondsToWait: number) => string;
     failed: () => string;
   }
